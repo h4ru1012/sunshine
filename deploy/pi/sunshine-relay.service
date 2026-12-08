@@ -1,0 +1,27 @@
+[Unit]
+Description=Sunshine relay (Wake-on-LAN + PC power commands)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=sunshine
+Group=sunshine
+EnvironmentFile=/etc/sunshine/relay.env
+ExecStart=/usr/local/bin/sunshine-relay
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

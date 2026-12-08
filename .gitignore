@@ -1,0 +1,12 @@
+/dist/
+*.exe
+# secrets never go in this public repo
+*.env
+!*.env.example
+agent.json
+*.pem
+*.key
+*.p12
+*.crt
+*.csr
+*.srl
