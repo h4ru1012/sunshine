@@ -54,7 +54,7 @@ func TestStatusAndWake(t *testing.T) {
 			w.WriteHeader(503)
 			return
 		}
-		w.Write([]byte(`{"ok":true,"hostname":"pc"}`))
+		w.Write([]byte(`{"ok":true,"hostname":"pc","uptime_seconds":3600}`))
 	}))
 	defer agent.Close()
 	r := newTestRelay(agent.URL)
@@ -81,6 +81,24 @@ func TestStatusAndWake(t *testing.T) {
 	}
 	if w := call(r.auth(r.power), "POST", `{"action":"rm -rf"}`, apiTok, "a"); w.Code != 400 {
 		t.Fatalf("bad action: %d", w.Code)
+	}
+	// Agent gone right after shutdown: Windows is still going down.
+	up = false
+	if s := state(t, call(r.auth(r.status), "GET", "", apiTok, "a")); s != "stopping" {
+		t.Fatalf("want stopping after shutdown, got %s", s)
+	}
+	r.mu.Lock()
+	r.lastPower, r.lastWake = time.Now().Add(-2*stopGrace), time.Time{}
+	r.mu.Unlock()
+	if s := state(t, call(r.auth(r.status), "GET", "", apiTok, "a")); s != "off" {
+		t.Fatalf("want off later, got %s", s)
+	}
+	// Restart: agent down -> waking.
+	r.mu.Lock()
+	r.lastPower, r.lastPowerAction = time.Now(), "restart"
+	r.mu.Unlock()
+	if s := state(t, call(r.auth(r.status), "GET", "", apiTok, "a")); s != "waking" {
+		t.Fatalf("want waking during restart, got %s", s)
 	}
 }
 

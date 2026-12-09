@@ -33,6 +33,7 @@ type config struct {
 	AgentToken string
 	PCMAC      string
 	Broadcasts []string
+	Iface      string // LAN interface for raw Ethernet WoL frames
 }
 
 func loadConfig() (config, error) {
@@ -42,6 +43,7 @@ func loadConfig() (config, error) {
 		AgentURL:   strings.TrimRight(os.Getenv("SUNSHINE_AGENT_URL"), "/"),
 		AgentToken: os.Getenv("SUNSHINE_AGENT_TOKEN"),
 		PCMAC:      os.Getenv("SUNSHINE_PC_MAC"),
+		Iface:      env("SUNSHINE_IFACE", "eth0"),
 	}
 	for _, b := range strings.Split(env("SUNSHINE_BROADCAST", "255.255.255.255"), ",") {
 		if b = strings.TrimSpace(b); b != "" {
@@ -87,11 +89,16 @@ type relay struct {
 	lastPower       time.Time // last shutdown/restart/sleep we forwarded
 	lastPowerAction string
 	fails           map[string][]time.Time
+	wakeUntil       time.Time // keep re-sending wake packets until then (or until the agent answers)
+	wakeLoop        bool
+	rawWarned       bool
 }
 
 const (
 	wakeGrace  = 3 * time.Minute // "waking" this long after a wake packet if the agent isn't up yet
 	powerGrace = 2 * time.Minute // "stopping" this long after a power command while the agent still answers
+	stopGrace  = time.Minute     // after shutdown/sleep, Windows keeps going down after the agent stops answering
+	wakeEvery  = 5 * time.Second // a PC that is still shutting down ignores magic packets, so keep sending
 	failWindow = 15 * time.Minute
 	failLimit  = 10
 )
@@ -211,19 +218,30 @@ func (r *relay) status(w http.ResponseWriter, req *http.Request) {
 	now := time.Now()
 
 	out := map[string]any{"checked_at": now.UTC().Format(time.RFC3339)}
+	powerRecent := !lastPower.IsZero() && lastPower.After(lastWake)
 	if err == nil && code == 200 {
 		var agent map[string]any
 		_ = json.Unmarshal(body, &agent)
 		out["agent"] = agent
 		out["state"] = "on"
-		if !lastPower.IsZero() && now.Sub(lastPower) < powerGrace {
-			out["state"] = "stopping"
-			out["stopping_action"] = lastAction
+		// Still the same boot as when the command went out -> it is on its way down.
+		if powerRecent && now.Sub(lastPower) < powerGrace {
+			up, _ := agent["uptime_seconds"].(float64)
+			if now.Add(-time.Duration(up) * time.Second).Before(lastPower) {
+				out["state"] = "stopping"
+				out["stopping_action"] = lastAction
+			}
 		}
 	} else {
 		out["state"] = "off"
-		if !lastWake.IsZero() && now.Sub(lastWake) < wakeGrace && lastWake.After(lastPower) {
+		switch {
+		case !lastWake.IsZero() && now.Sub(lastWake) < wakeGrace && lastWake.After(lastPower):
 			out["state"] = "waking"
+		case powerRecent && lastAction == "restart" && now.Sub(lastPower) < wakeGrace:
+			out["state"] = "waking"
+		case powerRecent && now.Sub(lastPower) < stopGrace:
+			out["state"] = "stopping"
+			out["stopping_action"] = lastAction
 		}
 	}
 	if !lastWake.IsZero() {
@@ -232,15 +250,76 @@ func (r *relay) status(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+// sendWake sends the magic packet both as UDP broadcast and as a raw Ethernet frame.
+func (r *relay) sendWake() error {
+	udpErr := wol.Send(r.cfg.PCMAC, r.cfg.Broadcasts)
+	rawErr := wol.SendRaw(r.cfg.PCMAC, r.cfg.Iface)
+	if rawErr != nil {
+		r.mu.Lock()
+		if !r.rawWarned {
+			log.Printf("raw WoL frame not sent: %v", rawErr)
+			r.rawWarned = true
+		}
+		r.mu.Unlock()
+	}
+	if udpErr != nil && rawErr != nil {
+		return udpErr
+	}
+	return nil
+}
+
+func (r *relay) agentUp() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	code, _, err := r.callAgent(ctx, "GET", "/status", nil)
+	return err == nil && code == 200
+}
+
+// keepWaking re-sends the wake packet every wakeEvery until wakeUntil or the agent answers.
+func (r *relay) keepWaking() {
+	n := 1
+	for {
+		time.Sleep(wakeEvery)
+		r.mu.Lock()
+		done := time.Now().After(r.wakeUntil)
+		if done {
+			r.wakeLoop = false
+		}
+		r.mu.Unlock()
+		if done {
+			log.Printf("wake: gave up after %d sends", n)
+			return
+		}
+		if r.agentUp() {
+			r.mu.Lock()
+			r.wakeLoop = false
+			r.mu.Unlock()
+			log.Printf("wake: PC answered after %d sends", n)
+			return
+		}
+		if err := r.sendWake(); err != nil {
+			log.Printf("wake resend failed: %v", err)
+		}
+		n++
+	}
+}
+
 func (r *relay) wake(w http.ResponseWriter, req *http.Request) {
-	if err := wol.Send(r.cfg.PCMAC, r.cfg.Broadcasts); err != nil {
+	if err := r.sendWake(); err != nil {
 		log.Printf("wake failed: %v", err)
 		writeErr(w, 500, "could not send wake packet")
 		return
 	}
+	now := time.Now()
 	r.mu.Lock()
-	r.lastWake = time.Now()
+	r.lastWake = now
+	r.wakeUntil = now.Add(wakeGrace)
+	start := !r.wakeLoop
+	r.wakeLoop = true
 	r.mu.Unlock()
+	if start {
+		go r.keepWaking()
+	}
 	log.Printf("wake sent by %s", clientIP(req))
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
