@@ -15,10 +15,21 @@
 
 **비밀값(리포 밖)**: `E:\claude\sunshine_secrets\` — `phone.p12`(+ `.password`), `tokens.env`(API·에이전트 토큰).
 
+## 안드로이드 앱 (2026-12-08~09, `android/`, com.h4ru.sunshine 0.1.0)
+
+- 디자인: Claude 디자인 캔버스 "Sunshine 앱 디자인 후보" 에서 사용자가 **B. 카드 대시보드** 고름 (라이트/다크 둘 다, `Theme.kt` Palette).
+- Kotlin + Compose, AGP 9.2.1 / Gradle 9.8.1 / compose-bom 2025.10.01 (atlas 앱과 같은 판), OkHttp 4.12.
+- 설정: 한 번 가져오는 `sunshine-setup.json` {host, lan, vpn, token, name, cert(DER b64), key(PKCS#8 DER b64)} → 앱 전용 저장소 `files/config.json`. p12 는 안드로이드 판마다 PBES2 지원이 달라서 안 씀. 만드는 법: `E:\claude\sunshine_secrets\phone.p12` 에서 openssl 로 cert/key DER 뽑아 python 으로 JSON (이 대화 기록 참고, 스크립트화는 아직).
+- 통신(`Api.kt`): OkHttp 커스텀 Dns — 와이파이면 lan(192.168.219.199) 먼저, VPN 이면 vpn(10.224.68.1) 먼저, 그다음 공인 DNS. TLS 는 늘 host 이름으로 검증.
+- 화면(`MainActivity.kt`): 상태 카드, 예약 배너+취소, 켜짐=끄기·재시작·절전·예약(2×2), 꺼짐=큰 켜기, 켜는/끄는 중 표시, 확인 대화상자, 예약 시트(끄기/재시작, 15·30·60·120분, 직접 1~1440), 설정 화면(정보·다시 가져오기·지우기). 화면 보일 때 5초(전환 중 2초)마다 상태.
+- 빠른 설정 타일(`PowerTileService`), 홈 위젯 4×1(`PowerWidget`, RemoteViews), 아이콘 길게 누르기(`res/xml/shortcuts.xml`: 켜기·끄기·30분 뒤 끄기·예약 취소). 끄기는 늘 앱의 확인 대화상자로.
+- **실기기 확인(갤럭시 SM-S948N, 12-09 학교 모바일 데이터)**: 상태, 예약→취소, 재시작 → PC 재부팅 → 에이전트 자동 시작까지 됨.
+
 **아직 안 한 것**
-1. 실제 끄기 → WoL 켜기 시험 (사용자가 BIOS 에서 ErP/Deep Sleep 끄고 Wake on LAN/PCI-E 켰는지 먼저 확인).
+1. 실제 끄기 → WoL 켜기 시험 (사용자가 BIOS 에서 ErP/Deep Sleep 끄고 Wake on LAN/PCI-E 켰는지 먼저 확인). 실패하면 PC 가 집에 갈 때까지 꺼져 있음.
 2. 절전 → WoL 깨우기 시험.
-3. 안드로이드 앱 (상태·켜기·끄기·재시작·절전·예약). 클라이언트 인증서는 앱이 p12 를 KeyStore 로 읽어 OkHttp 에 넣기.
-4. **집 와이파이에서 도메인 접속 안 됨**: 공유기가 NAT 루프백(헤어핀)을 안 해서 PC 에서 `sunshine.h4ru.xyz`(공인 IP) 접속이 시간 초과. 앱은 집 랜이면 `192.168.219.199` 로 붙되 SNI/Host 는 `sunshine.h4ru.xyz` 로 (OkHttp 커스텀 Dns 로 두 주소 시도).
+3. 타일·위젯·아이콘 메뉴는 실기기 미확인. 집 와이파이 경로(lan 주소)도 앱으로는 미확인.
+4. 폰 다운로드 폴더의 `sunshine-setup.json` 지웠는지 확인.
 5. PC IP `192.168.219.100` 이 바뀌면 relay.env 의 AGENT_URL 이 깨짐 → 공유기 DHCP 고정 권장.
 6. 집 IP 가 바뀌면 Cloudflare A 레코드 갱신 필요(다른 레코드와 같은 방식으로).
+7. 릴리스 서명 키(지금은 debug 키), setup 파일 만드는 스크립트.

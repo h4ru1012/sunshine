@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="w_bg">#FF161B26</color>
+    <color name="w_text">#FFF3F4F6</color>
+    <color name="w_muted">#FF9CA3AF</color>
+    <color name="w_primary">#FFF3F4F6</color>
+    <color name="w_on_primary">#FF111827</color>
+    <color name="window_bg">#FF0B0F17</color>
+</resources>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sunshine</string>
+    <string name="tile_label">PC 전원</string>
+    <string name="widget_label">PC 전원</string>
+    <string name="widget_desc">PC 상태와 켜기·끄기 버튼</string>
+    <string name="sc_wake">켜기</string>
+    <string name="sc_shutdown">끄기</string>
+    <string name="sc_schedule">30분 뒤 끄기</string>
+    <string name="sc_cancel">예약 취소</string>
+</resources>
