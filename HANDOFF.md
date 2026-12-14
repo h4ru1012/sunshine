@@ -2,7 +2,20 @@
 
 > 사용자는 "하루"(GitHub h4ru1012). 한국어, 쉬운 말, "~해요" 말투. 이 리포는 **공개** — 토큰·인증서·MAC·집 IP 를 커밋하지 말 것.
 
-## 현재 상태 (2026-12-08)
+## 한눈에 (2026-12-14 정리)
+
+- **다 됨, 실기기 확인**: 폰 앱(갤럭시 SM-S948N)으로 상태·예약/취소·재시작·끄기→켜기(WoL) — 모바일 데이터로 밖에서.
+- **남은 것(급하지 않음)**: 빠른 설정 타일·홈 위젯·아이콘 길게 누르기 실기기 확인, 집 와이파이에서 앱이 lan 주소로 붙는지 확인, setup 파일 만드는 스크립트, 릴리스 서명 키, 폰 다운로드 폴더 `sunshine-setup.json` 지웠는지 사용자에게 확인.
+- 지금 돌고 있는 판: relay **0.2.0**(파이), agent **0.1.0**(PC), 앱 **0.1.0**(debug 서명).
+- 디자인 캔버스: https://claude.ai/artifact/TSxQvGg3GtUcBgMtt3zFTX (B 채택).
+
+### 다시 배포하는 법
+- relay: `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=X.Y.Z" -o dist/sunshine-relay ./cmd/relay` → `scp dist/sunshine-relay deploy/pi/* haru@192.168.219.199:sunshine-install/` → 파이에서 `cd ~/sunshine-install && sudo sh install.sh <PC MAC> 192.168.219.100` (토큰·CA 는 그대로 둠). MAC 은 `/etc/sunshine/relay.env` 에 있음.
+- agent: `GOOS=windows go build ... -o dist/sunshine-agent.exe ./cmd/agent` → 관리자 PowerShell 에서 `deploy\pc\install-agent.ps1 -Exe dist\sunshine-agent.exe` (토큰 생략하면 기존 것 씀). 사용자가 UAC 예를 눌러야 함.
+- 앱: `android\gradlew.bat assembleDebug` → `adb install -r android\app\build\outputs\apk\debug\app-debug.apk` (폰은 무선 adb, 집 와이파이일 때만).
+- 확인 스크립트가 필요하면: `phone.p12` 에서 PEM 을 뽑아 python ssl 로 `--resolve` 처럼 파이 LAN IP 에 SNI `sunshine.h4ru.xyz` 로 붙음 (PC 에서는 헤어핀이 안 돼서 공인 IP 로는 안 붙음). Windows curl(schannel)은 EC p12 를 못 읽음.
+
+## 처음 만들 때 상태 (2026-12-08)
 
 **동작 확인됨**
 - 라즈베리파이 `haru@192.168.219.199` (RPi4B1, Debian 13 arm64, 이 PC 키로 SSH, sudo 비번 없음)
