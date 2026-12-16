@@ -2,11 +2,12 @@
 
 > 사용자는 "하루"(GitHub h4ru1012). 한국어, 쉬운 말, "~해요" 말투. 이 리포는 **공개** — 토큰·인증서·MAC·집 IP 를 커밋하지 말 것.
 
-## 한눈에 (2026-12-14 정리)
+## 한눈에 (2026-12-16 갱신)
 
 - **다 됨, 실기기 확인**: 폰 앱(갤럭시 SM-S948N)으로 상태·예약/취소·재시작·끄기→켜기(WoL) — 모바일 데이터로 밖에서.
-- **남은 것(급하지 않음)**: 빠른 설정 타일·홈 위젯·아이콘 길게 누르기 실기기 확인, 집 와이파이에서 앱이 lan 주소로 붙는지 확인, setup 파일 만드는 스크립트, 릴리스 서명 키, 폰 다운로드 폴더 `sunshine-setup.json` 지웠는지 사용자에게 확인.
+- **남은 것(급하지 않음)**: 빠른 설정 타일·홈 위젯·아이콘 길게 누르기 실기기 확인, 집 와이파이에서 앱이 lan 주소로 붙는지 확인, 릴리스 서명 키(서명이 바뀌면 앱을 지우고 다시 깔고 설정도 다시 가져와야 함 — 사용자에게 먼저 말하기), 절전→WoL 시험(사용자가 할 때만), 폰 다운로드 폴더 `sunshine-setup.json` 지웠는지 사용자에게 확인.
 - 지금 돌고 있는 판: relay **0.2.0**(파이), agent **0.1.0**(PC), 앱 **0.1.0**(debug 서명).
+- setup 파일: `python -I tools/make-setup.py --secrets E:/claude/sunshine_secrets --lan <파이 LAN IP> --vpn <파이 wg IP>` → `sunshine_secrets/sunshine-setup.json` (리포 안·비밀 폴더 밖에는 안 씀, 값은 출력 안 함). 12-16 지금 쓰는 파일과 8칸 모두 같은 것 확인.
 - 디자인 캔버스: https://claude.ai/artifact/TSxQvGg3GtUcBgMtt3zFTX (B 채택).
 
 ### 다시 배포하는 법
@@ -53,4 +54,4 @@
 4. 폰 다운로드 폴더의 `sunshine-setup.json` 지웠는지 확인.
 5. PC IP `192.168.219.100` 이 바뀌면 relay.env 의 AGENT_URL 이 깨짐 → 공유기 DHCP 고정 권장.
 6. 집 IP 가 바뀌면 Cloudflare A 레코드 갱신 필요(다른 레코드와 같은 방식으로).
-7. 릴리스 서명 키(지금은 debug 키), setup 파일 만드는 스크립트.
+7. 릴리스 서명 키(지금은 debug 키). ~~setup 파일 스크립트~~ 됨(tools/make-setup.py).
