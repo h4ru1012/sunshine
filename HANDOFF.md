@@ -5,10 +5,12 @@
 ## 한눈에 (2026-12-20 갱신)
 
 - **다 됨, 실기기 확인**: 폰 앱(갤럭시 SM-S948N)으로 상태·예약/취소·재시작·끄기→켜기(WoL) — 모바일 데이터로 밖에서(12-09). **집 와이파이 경로도 됨**: 12-20 19:14 앱(okhttp)이 집 랜 주소로 붙어 켜기 → 7번째 보낸 뒤 PC 응답.
-- **남은 것(급하지 않음)**: 빠른 설정 타일·홈 위젯·아이콘 길게 누르기 실기기 확인(사용자 답 기다림), 릴리스 서명 키(서명이 바뀌면 앱을 지우고 다시 깔고 설정도 다시 가져와야 함 — 사용자에게 먼저 말하기), 절전→WoL 시험(사용자가 할 때만), 폰 다운로드 폴더 `sunshine-setup.json` 지웠는지 사용자에게 확인.
-- 지금 돌고 있는 판: relay **0.2.0**(파이), agent **0.1.0**(PC), 앱 **0.1.0**(debug 서명).
+- **남은 것(급하지 않음)**: 빠른 설정 타일·홈 위젯·아이콘 길게 누르기 실기기 확인(사용자 답 기다림), 릴리스 서명 키(서명이 바뀌면 앱을 지우고 다시 깔고 설정도 다시 가져와야 함 — 사용자에게 먼저 말하기), 절전→WoL 시험(사용자가 할 때만), 폰 다운로드 폴더 `sunshine-setup.json` 은 12-20 에 보니 없음(다른 폴더·휴지통은 안 봄).
+- 지금 돌고 있는 판: relay **0.2.0**(파이), agent **0.1.0**(PC), 앱 **0.1.1**(debug 서명, 12-20 갤럭시에 설치).
 - setup 파일: `python -I tools/make-setup.py --secrets E:/claude/sunshine_secrets --lan <파이 LAN IP> --vpn <파이 wg IP>` → `sunshine_secrets/sunshine-setup.json` (리포 안·비밀 폴더 밖에는 안 씀, 값은 출력 안 함). 12-16 지금 쓰는 파일과 8칸 모두 같은 것 확인.
 - 디자인 캔버스: https://claude.ai/artifact/TSxQvGg3GtUcBgMtt3zFTX (B 채택).
+- **앱 아이콘(0.1.1, 12-20)**: 일출 "A2 붉은 새벽" — 사용자가 고름. 하늘=`ic_launcher_bg`, 해·바다=`ic_launcher_fg`(한 층이라 수평선이 안 어긋남), 테마 아이콘=`ic_launcher_mono`. 갤럭시 앱 정보 화면에서 확인. 후보 캔버스: https://claude.ai/artifact/XkpzSZrB6C5P1aCwGULDw9
+- **타일 의심(미확인)**: `PowerTileService.onStartListening` → `Repo.refresh()` → `notifySurfaces()` → `requestListeningState()` 가 다시 onStartListening 을 불러 상태 조회가 되풀이되거나, 도중에 onDestroy 로 취소돼 "연결 안 됨" 으로 저장될 수 있음. 사용자가 타일을 추가하면 파이 기록으로 확인. 12-20 기준 갤럭시에 타일·위젯은 아직 추가 안 됨.
 
 ### 다시 배포하는 법
 - relay: `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=X.Y.Z" -o dist/sunshine-relay ./cmd/relay` → `scp dist/sunshine-relay deploy/pi/* haru@192.168.219.199:sunshine-install/` → 파이에서 `cd ~/sunshine-install && sudo sh install.sh <PC MAC> 192.168.219.100` (토큰·CA 는 그대로 둠). MAC 은 `/etc/sunshine/relay.env` 에 있음.
@@ -51,9 +53,9 @@
 1. ~~끄기 → WoL 켜기~~ 됨(12-09).
 2. 절전 → WoL 깨우기 시험.
 3. 타일·위젯·아이콘 메뉴는 실기기 미확인. ~~집 와이파이 경로~~ 됨(12-20).
-4. 폰 다운로드 폴더의 `sunshine-setup.json` 지웠는지 확인 (12-16에 물었고 아직 답 없음).
+4. ~~폰 다운로드 폴더의 `sunshine-setup.json`~~ 12-20 확인, 없음.
 - 참고: 12-20 바깥 스캐너(Palo Alto Cortex Xpanse)가 `/` 를 두드렸지만 인증서가 없어서 nginx 에서 막힘 — 정상.
-- 무선 adb 에는 12-14 기준 LG V50 이 붙어 있었고 갤럭시는 아님. 갤럭시에 다시 깔려면 갤럭시를 무선 adb 로 연결해야 함.
+- 12-20 에는 갤럭시가 무선 adb 로 붙어 있었음(V50 은 USB, 승인 안 됨). `adb install -r` 로 덮어 깔면 설정이 남음.
 5. PC IP `192.168.219.100` 이 바뀌면 relay.env 의 AGENT_URL 이 깨짐 → 공유기 DHCP 고정 권장.
 6. 집 IP 가 바뀌면 Cloudflare A 레코드 갱신 필요(다른 레코드와 같은 방식으로).
 7. 릴리스 서명 키(지금은 debug 키). ~~setup 파일 스크립트~~ 됨(tools/make-setup.py).
