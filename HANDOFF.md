@@ -2,7 +2,7 @@
 
 > 사용자는 "하루"(GitHub h4ru1012). 한국어, 쉬운 말, "~해요" 말투. 이 리포는 **공개** — 토큰·인증서·MAC·집 IP 를 커밋하지 말 것.
 
-## 한눈에 (2026-12-20 갱신)
+## 한눈에 (2026-12-23 갱신)
 
 - **다 됨, 실기기 확인**: 폰 앱(갤럭시 SM-S948N)으로 상태·예약/취소·재시작·끄기→켜기(WoL) — 모바일 데이터로 밖에서(12-09). **집 와이파이 경로도 됨**: 12-20 19:14 앱(okhttp)이 집 랜 주소로 붙어 켜기 → 7번째 보낸 뒤 PC 응답.
 - **남은 것(급하지 않음)**: 빠른 설정 타일·홈 위젯·아이콘 길게 누르기 실기기 확인(사용자 답 기다림), 릴리스 서명 키(서명이 바뀌면 앱을 지우고 다시 깔고 설정도 다시 가져와야 함 — 사용자에게 먼저 말하기), 절전→WoL 시험(사용자가 할 때만), 폰 다운로드 폴더 `sunshine-setup.json` 은 12-20 에 보니 없음(다른 폴더·휴지통은 안 봄).
@@ -10,10 +10,16 @@
 - setup 파일: `python -I tools/make-setup.py --secrets E:/claude/sunshine_secrets --lan <파이 LAN IP> --vpn <파이 wg IP>` → `sunshine_secrets/sunshine-setup.json` (리포 안·비밀 폴더 밖에는 안 씀, 값은 출력 안 함). 12-16 지금 쓰는 파일과 8칸 모두 같은 것 확인.
 - 디자인 캔버스: https://claude.ai/artifact/TSxQvGg3GtUcBgMtt3zFTX (B 채택).
 - **앱 아이콘(0.1.1, 12-20)**: 일출 "A2 붉은 새벽" — 사용자가 고름. 하늘=`ic_launcher_bg`, 해·바다=`ic_launcher_fg`(한 층이라 수평선이 안 어긋남), 테마 아이콘=`ic_launcher_mono`. 갤럭시 앱 정보 화면에서 확인. 후보 캔버스: https://claude.ai/artifact/XkpzSZrB6C5P1aCwGULDw9
-- **타일 의심(미확인)**: `PowerTileService.onStartListening` → `Repo.refresh()` → `notifySurfaces()` → `requestListeningState()` 가 다시 onStartListening 을 불러 상태 조회가 되풀이되거나, 도중에 onDestroy 로 취소돼 "연결 안 됨" 으로 저장될 수 있음. 사용자가 타일을 추가하면 파이 기록으로 확인. 12-20 기준 갤럭시에 타일·위젯은 아직 추가 안 됨.
+- **전체 코드 리뷰(12-23) → 모두 고침.** relay 0.2.1 · agent 0.1.1 · 앱 0.1.2. 요점:
+  - 앱: 명령(예약·취소·켜기·끄기)은 밖에 안 열린 `CommandEntry`(activity-alias)로만 받음 → 다른 앱이 못 보냄. 화면 회전·최근앱으로 다시 열 때 재실행 안 함.
+  - 앱: 타일·위젯의 통신은 `RelayJob`(JobService)로 함. **최신 안드로이드는 화면이 없는 앱의 인터넷을 막아서**(netpolicy `APP_BACKGROUND`) 서비스·리시버에서 바로 요청하면 시간 초과됨. 타일에 `ACTIVE_TILE`·`requestListeningState` 를 다시 넣지 말 것(무한 반복했음).
+  - relay: 꺼지는 중인 PC 의 응답을 "켜짐"으로 안 봄(`goingDown`), 에이전트 401/403 은 `agent_error: auth`.
+  - agent: 예약을 `schedule.json` 에 적어 재시작해도 기억, 새 명령 전에 항상 `shutdown /a`.
+  - 폰 분실: `deploy/pi/revoke-client.sh`. 집 안 주소는 `sunshine_secrets/addresses.txt` 에만.
+  - 앱 시험은 에뮬레이터를 `-port 5590` + `ANDROID_ADB_SERVER_PORT=5038` 로 켜면 다른 세션과 안 부딪힘.
 
 ### 다시 배포하는 법
-- relay: `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=X.Y.Z" -o dist/sunshine-relay ./cmd/relay` → `scp dist/sunshine-relay deploy/pi/* haru@192.168.219.199:sunshine-install/` → 파이에서 `cd ~/sunshine-install && sudo sh install.sh <PC MAC> 192.168.219.100` (토큰·CA 는 그대로 둠). MAC 은 `/etc/sunshine/relay.env` 에 있음.
+- relay: `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=X.Y.Z" -o dist/sunshine-relay ./cmd/relay` → `scp dist/sunshine-relay deploy/pi/* haru@<파이 집 안 주소>:sunshine-install/` → 파이에서 `cd ~/sunshine-install && sudo sh install.sh <PC MAC> <PC 집 안 주소>` (토큰·CA 는 그대로 둠). MAC 은 `/etc/sunshine/relay.env` 에 있음.
 - agent: `GOOS=windows go build ... -o dist/sunshine-agent.exe ./cmd/agent` → 관리자 PowerShell 에서 `deploy\pc\install-agent.ps1 -Exe dist\sunshine-agent.exe` (토큰 생략하면 기존 것 씀). 사용자가 UAC 예를 눌러야 함.
 - 앱: `android\gradlew.bat assembleDebug` → `adb install -r android\app\build\outputs\apk\debug\app-debug.apk` (폰은 무선 adb, 집 와이파이일 때만).
 - 확인 스크립트가 필요하면: `phone.p12` 에서 PEM 을 뽑아 python ssl 로 `--resolve` 처럼 파이 LAN IP 에 SNI `sunshine.h4ru.xyz` 로 붙음 (PC 에서는 헤어핀이 안 돼서 공인 IP 로는 안 붙음). Windows curl(schannel)은 EC p12 를 못 읽음.
@@ -21,7 +27,7 @@
 ## 처음 만들 때 상태 (2026-12-08)
 
 **동작 확인됨**
-- 라즈베리파이 `haru@192.168.219.199` (RPi4B1, Debian 13 arm64, 이 PC 키로 SSH, sudo 비번 없음)
+- 라즈베리파이 `haru@<파이 집 안 주소>` (RPi4B1, Debian 13 arm64, 이 PC 키로 SSH, sudo 비번 없음)
   - `sunshine-relay` 0.1.0 — systemd `sunshine-relay.service`, 사용자 `sunshine`, 설정 `/etc/sunshine/relay.env`
   - 클라이언트 인증서 CA `/etc/sunshine/ca/` (ca.key 는 파이에만)
   - nginx `/etc/nginx/sites-available/sunshine.h4ru.xyz` (와일드카드 인증서 + `ssl_verify_client on`)
@@ -36,7 +42,7 @@
 - 디자인: Claude 디자인 캔버스 "Sunshine 앱 디자인 후보" 에서 사용자가 **B. 카드 대시보드** 고름 (라이트/다크 둘 다, `Theme.kt` Palette).
 - Kotlin + Compose, AGP 9.2.1 / Gradle 9.8.1 / compose-bom 2025.10.01 (atlas 앱과 같은 판), OkHttp 4.12.
 - 설정: 한 번 가져오는 `sunshine-setup.json` {host, lan, vpn, token, name, cert(DER b64), key(PKCS#8 DER b64)} → 앱 전용 저장소 `files/config.json`. p12 는 안드로이드 판마다 PBES2 지원이 달라서 안 씀. 만드는 법: `E:\claude\sunshine_secrets\phone.p12` 에서 openssl 로 cert/key DER 뽑아 python 으로 JSON (이 대화 기록 참고, 스크립트화는 아직).
-- 통신(`Api.kt`): OkHttp 커스텀 Dns — 와이파이면 lan(192.168.219.199) 먼저, VPN 이면 vpn(10.224.68.1) 먼저, 그다음 공인 DNS. TLS 는 늘 host 이름으로 검증.
+- 통신(`Api.kt`): OkHttp 커스텀 Dns — 와이파이면 lan(<파이 집 안 주소>) 먼저, VPN 이면 vpn(<파이 WireGuard 주소>) 먼저, 그다음 공인 DNS. TLS 는 늘 host 이름으로 검증.
 - 화면(`MainActivity.kt`): 상태 카드, 예약 배너+취소, 켜짐=끄기·재시작·절전·예약(2×2), 꺼짐=큰 켜기, 켜는/끄는 중 표시, 확인 대화상자, 예약 시트(끄기/재시작, 15·30·60·120분, 직접 1~1440), 설정 화면(정보·다시 가져오기·지우기). 화면 보일 때 5초(전환 중 2초)마다 상태.
 - 빠른 설정 타일(`PowerTileService`), 홈 위젯 4×1(`PowerWidget`, RemoteViews), 아이콘 길게 누르기(`res/xml/shortcuts.xml`: 켜기·끄기·30분 뒤 끄기·예약 취소). 끄기는 늘 앱의 확인 대화상자로.
 - **실기기 확인(갤럭시 SM-S948N, 12-09 학교 모바일 데이터)**: 상태, 예약→취소, 재시작 → PC 재부팅 → 에이전트 자동 시작까지 됨.
@@ -56,6 +62,6 @@
 4. ~~폰 다운로드 폴더의 `sunshine-setup.json`~~ 12-20 확인, 없음.
 - 참고: 12-20 바깥 스캐너(Palo Alto Cortex Xpanse)가 `/` 를 두드렸지만 인증서가 없어서 nginx 에서 막힘 — 정상.
 - 12-20 에는 갤럭시가 무선 adb 로 붙어 있었음(V50 은 USB, 승인 안 됨). `adb install -r` 로 덮어 깔면 설정이 남음.
-5. PC IP `192.168.219.100` 이 바뀌면 relay.env 의 AGENT_URL 이 깨짐 → 공유기 DHCP 고정 권장.
+5. PC IP `<PC 집 안 주소>` 이 바뀌면 relay.env 의 AGENT_URL 이 깨짐 → 공유기 DHCP 고정 권장.
 6. 집 IP 가 바뀌면 Cloudflare A 레코드 갱신 필요(다른 레코드와 같은 방식으로).
 7. 릴리스 서명 키(지금은 debug 키). ~~setup 파일 스크립트~~ 됨(tools/make-setup.py).

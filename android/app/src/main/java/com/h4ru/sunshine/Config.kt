@@ -43,7 +43,7 @@ data class SunshineConfig(
         private const val FILE = "config.json"
 
         /** Parses and checks a setup file; throws IllegalArgumentException with a Korean message. */
-        fun parse(text: String): SunshineConfig {
+        fun parse(text: String, checkExpiry: Boolean = true): SunshineConfig {
             val o = try {
                 JSONObject(text)
             } catch (e: Exception) {
@@ -54,18 +54,24 @@ data class SunshineConfig(
             val token = str("token") ?: throw IllegalArgumentException("토큰이 없어요.")
             val cert = str("cert") ?: throw IllegalArgumentException("인증서가 없어요.")
             val key = str("key") ?: throw IllegalArgumentException("인증서 키가 없어요.")
+            fun b64(v: String) = try {
+                Base64.decode(v, Base64.DEFAULT)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalArgumentException("설정 파일의 인증서가 깨졌어요.")
+            }
             val c = SunshineConfig(
                 host = host,
                 lan = str("lan"),
                 vpn = str("vpn"),
                 token = token,
-                certDer = Base64.decode(cert, Base64.DEFAULT),
-                keyDer = Base64.decode(key, Base64.DEFAULT),
+                certDer = b64(cert),
+                keyDer = b64(key),
                 pcName = str("name") ?: "내 PC",
             )
             // Fail now, not on the first request.
             try {
-                c.certificate.checkValidity()
+                val cert509 = c.certificate
+                if (checkExpiry) cert509.checkValidity()
                 KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(c.keyDer))
             } catch (e: Exception) {
                 throw IllegalArgumentException("인증서를 읽을 수 없어요: ${e.message}")
@@ -77,7 +83,8 @@ data class SunshineConfig(
             val f = File(ctx.filesDir, FILE)
             if (!f.exists()) return null
             return try {
-                parse(f.readText())
+                // An expired certificate still loads, so the app can say so instead of looking brand new.
+                parse(f.readText(), checkExpiry = false)
             } catch (e: Exception) {
                 null
             }
@@ -86,11 +93,12 @@ data class SunshineConfig(
         fun save(ctx: Context, c: SunshineConfig) {
             val tmp = File(ctx.filesDir, "$FILE.tmp")
             tmp.writeText(c.toJson().toString())
-            tmp.renameTo(File(ctx.filesDir, FILE))
+            if (!tmp.renameTo(File(ctx.filesDir, FILE))) throw java.io.IOException("설정을 저장하지 못했어요.")
         }
 
         fun clear(ctx: Context) {
             File(ctx.filesDir, FILE).delete()
+            File(ctx.filesDir, "$FILE.tmp").delete()
         }
     }
 }

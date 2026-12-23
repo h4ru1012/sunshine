@@ -1,10 +1,10 @@
-# Install or update sunshine-agent on this Windows PC. Run from an elevated (administrator) PowerShell.
-#   .\install-agent.ps1 -Exe <path to sunshine-agent.exe> -Token <agent token> [-RelayIP 192.168.219.199]
-# Safe to run again. Re-using the existing token if -Token is omitted on an update.
+﻿# Install or update sunshine-agent on this Windows PC. Run from an elevated (administrator) PowerShell.
+#   .\install-agent.ps1 -Exe <path to sunshine-agent.exe> -Token <agent token> -RelayIP <Raspberry Pi LAN address>
+# Safe to run again: on an update, -Token and -RelayIP default to the ones already set.
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [string]$Token,
-    [string]$RelayIP = '192.168.219.199',
+    [string]$RelayIP,
     [int]$Port = 8766
 )
 $ErrorActionPreference = 'Stop'
@@ -22,15 +22,19 @@ $task    = 'Sunshine Agent'
 
 New-Item -ItemType Directory -Force $binDir, $dataDir | Out-Null
 
-if (-not $Token -and (Test-Path $cfgPath)) {
-    $Token = (Get-Content $cfgPath -Raw | ConvertFrom-Json).token
+if (Test-Path $cfgPath) {
+    $old = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    if (-not $Token) { $Token = $old.token }
+    if (-not $RelayIP) { $RelayIP = $old.allow | Where-Object { $_ -ne '127.0.0.1' } | Select-Object -First 1 }
 }
 if (-not $Token -or $Token.Length -lt 32) { throw '-Token 이 필요해요 (32자 이상).' }
+if (-not $RelayIP) { throw '-RelayIP 가 필요해요 (라즈베리파이의 집 안 주소).' }
 
 # Config readable only by SYSTEM and Administrators (it holds the token).
 $cfg = [ordered]@{ listen = ":$Port"; token = $Token; allow = @($RelayIP, '127.0.0.1') }
-[IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 icacls $dataDir /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "$dataDir 권한을 바꾸지 못했어요." }
+[IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 
 # Stop the running copy before replacing the exe.
 if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {

@@ -9,7 +9,7 @@ Reads, all from the secrets folder (never from this public repo):
 Writes <secrets>/sunshine-setup.json (or --out, which must also be inside the secrets folder).
 Needs the `openssl` command. Prints only field names and sizes, never values.
 
-  python -I tools/make-setup.py --secrets E:/claude/sunshine_secrets --lan 192.168.219.199 --vpn 10.224.68.1
+  python -I tools/make-setup.py --secrets E:/claude/sunshine_secrets --lan <Pi LAN address> --vpn <Pi WireGuard address>
 """
 import argparse
 import base64
@@ -23,7 +23,7 @@ import sys
 def openssl(*args, stdin=None):
     r = subprocess.run(["openssl", *args], input=stdin, capture_output=True)
     if r.returncode != 0:
-        sys.exit("openssl failed: " + r.stderr.decode(errors="replace").strip().splitlines()[-1])
+        sys.exit("openssl failed: " + (r.stderr.decode(errors="replace").strip() or f"exit {r.returncode}").splitlines()[-1])
     return r.stdout
 
 
@@ -34,6 +34,13 @@ def read_token(path):
             if k == "SUNSHINE_API_TOKEN" and v:
                 return v
     sys.exit(f"SUNSHINE_API_TOKEN not found in {path}")
+
+
+def inside(path, folder):
+    try:
+        return os.path.commonpath([path, folder]) == folder
+    except ValueError:  # different drives
+        return False
 
 
 def main():
@@ -51,10 +58,10 @@ def main():
         sys.exit("openssl not found on PATH")
     secrets = os.path.realpath(a.secrets)
     repo = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
-    if os.path.commonpath([secrets, repo]) == repo:
+    if inside(secrets, repo):
         sys.exit("secrets folder must be outside the repo")
     out = os.path.realpath(a.out or os.path.join(secrets, "sunshine-setup.json"))
-    if os.path.commonpath([out, secrets]) != secrets:
+    if not inside(out, secrets):
         sys.exit("--out must be inside the secrets folder")
 
     p12 = os.path.join(secrets, a.client + ".p12")

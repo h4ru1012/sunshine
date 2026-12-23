@@ -1,5 +1,6 @@
 package com.h4ru.sunshine
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -81,13 +82,20 @@ const val ACTION_SHUTDOWN = "com.h4ru.sunshine.SHUTDOWN"
 const val ACTION_SCHEDULE_30 = "com.h4ru.sunshine.SCHEDULE_30"
 const val ACTION_CANCEL = "com.h4ru.sunshine.CANCEL"
 
+/** Private alias of MainActivity (not exported): the only way in for the actions above, so other apps can't send them. */
+private const val COMMAND_ENTRY = "com.h4ru.sunshine.CommandEntry"
+
+fun commandIntent(ctx: Context, action: String): Intent =
+    Intent(action).setClassName(ctx.packageName, COMMAND_ENTRY)
+
 class MainActivity : ComponentActivity() {
     private var pendingAction by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        pendingAction = intent?.action
+        // Only for a real launch: not when Android rebuilds the screen (rotation) or reopens it from recents.
+        if (savedInstanceState == null) pendingAction = commandOf(intent)
         setContent {
             SunshineTheme {
                 App(pendingAction) { pendingAction = null }
@@ -97,8 +105,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        pendingAction = intent.action
+        commandOf(intent)?.let { pendingAction = it }
     }
+
+    private fun commandOf(i: Intent?): String? = i
+        ?.takeIf { it.component?.className == COMMAND_ENTRY }
+        ?.takeIf { it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 }
+        ?.action
 }
 
 private val timeFmt = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
@@ -123,7 +136,7 @@ private fun fmtAgo(t: Instant?): String {
 
 private enum class Confirm(val title: String, val body: String, val button: String, val cmd: Command) {
     Shutdown("PC를 끌까요?", "5초 뒤에 꺼져요. 저장 안 한 작업은 사라져요.", "끄기", Command.Shutdown),
-    Restart("PC를 재시작할까요?", "5초 뒤에 다시 켜져요. 저장 안 한 작업은 사라져요.", "재시작", Command.Restart),
+    Restart("PC를 재시작할까요?", "5초 뒤에 재시작해요. 저장 안 한 작업은 사라져요.", "재시작", Command.Restart),
     Sleep("PC를 절전할까요?", "켜기 버튼으로 다시 깨울 수 있어요.", "절전", Command.Sleep),
 }
 
@@ -132,6 +145,8 @@ private fun App(pendingAction: String?, consumeAction: () -> Unit) {
     val cfg by Repo.config.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
     val p = LocalPalette.current
+    // Commands are handled on the home screen.
+    LaunchedEffect(pendingAction) { if (pendingAction != null) showSettings = false }
 
     Surface(color = p.bg, modifier = Modifier.fillMaxSize()) {
         when {
@@ -195,7 +210,8 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     var status by remember { mutableStateOf<PcStatus?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }         // last status check
+    var commandError by remember { mutableStateOf<String?>(null) }  // last command; a good status check must not hide it
     var busy by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var showSchedule by remember { mutableStateOf(false) }
@@ -208,9 +224,9 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
     fun run(cmd: Command, done: String) {
         scope.launch {
             busy = true
-            val err = Repo.run(cmd)
-            busy = false
-            if (err != null) error = err else Toast.makeText(ctx, done, Toast.LENGTH_SHORT).show()
+            commandError = null
+            val err = try { Repo.run(cmd) } finally { busy = false }
+            if (err != null) commandError = err else Toast.makeText(ctx, done, Toast.LENGTH_SHORT).show()
             refresh()
         }
     }
@@ -276,7 +292,10 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
             }
         }
 
+        commandError?.let { Banner("명령을 보내지 못했어요. $it", p.errorBg, p.errorText) { commandError = null } }
         error?.let { Banner(it, p.errorBg, p.errorText) }
+        s?.warning?.let { Banner(it, p.warnBg, p.warnText) }
+        certWarning(cfg)?.let { Banner(it, p.warnBg, p.warnText) }
 
         when (s?.state) {
             PcState.ON -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -427,14 +446,28 @@ private fun BigButton(
 }
 
 @Composable
-private fun Banner(text: String, bg: Color, fg: Color) {
+private fun Banner(text: String, bg: Color, fg: Color, onClose: (() -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(bg).padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(painterResource(R.drawable.ic_alert), null, tint = fg, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
-        Text(text, fontSize = 14.sp, color = fg)
+        Text(text, fontSize = 14.sp, color = fg, modifier = Modifier.weight(1f))
+        onClose?.let {
+            IconButton(onClick = it, modifier = Modifier.size(32.dp).semantics { contentDescription = "닫기" }) {
+                Icon(painterResource(R.drawable.ic_cancel), null, tint = fg, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+private fun certWarning(cfg: SunshineConfig): String? {
+    val days = Duration.between(Instant.now(), cfg.certificate.notAfter.toInstant()).toDays()
+    return when {
+        cfg.certificate.notAfter.toInstant().isBefore(Instant.now()) -> "인증서가 만료됐어요. 새 설정 파일을 만들어 설정에서 다시 가져와 주세요."
+        days < 30 -> "인증서가 ${days}일 뒤 만료돼요. 새 설정 파일을 준비해 주세요."
+        else -> null
     }
 }
 
@@ -447,7 +480,8 @@ private fun ScheduleSheet(onDismiss: () -> Unit, onPick: (Int, String) -> Unit) 
     var custom by remember { mutableStateOf("") }
     var action by remember { mutableStateOf("shutdown") }
     val choices = listOf(15 to "15분", 30 to "30분", 60 to "1시간", 120 to "2시간")
-    val picked = custom.toIntOrNull()?.takeIf { it in 1..1440 } ?: minutes
+    // null = what was typed is out of range
+    val picked = if (custom.isEmpty()) minutes else custom.toIntOrNull()?.takeIf { it in 1..1440 }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = p.card) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -476,14 +510,18 @@ private fun ScheduleSheet(onDismiss: () -> Unit, onPick: (Int, String) -> Unit) 
                 onValueChange = { v -> custom = v.filter { it.isDigit() }.take(4) },
                 label = { Text("직접 (분, 1~1440)") },
                 singleLine = true,
+                isError = picked == null,
+                supportingText = if (picked == null) ({ Text("1~1440 사이로 적어 주세요.") }) else null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
-            val at = timeFmt.format(Instant.now().plusSeconds(picked * 60L))
+            val verb = if (action == "restart") "재시작" else "끄기"
+            val label = picked?.let { "${fmtDuration(it * 60L)} 뒤 (${timeFmt.format(Instant.now().plusSeconds(it * 60L))}) $verb" }
             BigButton(
-                "${fmtDuration(picked * 60L)} 뒤 ($at) ${if (action == "restart") "재시작" else "끄기"}",
-                p.primary, p.onPrimary, Modifier.fillMaxWidth().height(56.dp),
-            ) { onPick(picked, action) }
+                label ?: "시간을 확인해 주세요",
+                if (picked != null) p.primary else p.line, if (picked != null) p.onPrimary else p.muted,
+                Modifier.fillMaxWidth().height(56.dp), enabled = picked != null,
+            ) { picked?.let { onPick(it, action) } }
             Text("PC 화면에도 윈도우가 미리 알려 줘요.", fontSize = 13.sp, color = p.muted)
         }
     }

@@ -1,7 +1,7 @@
 // sunshine-agent runs on the Windows PC and carries out power commands sent by sunshine-relay.
 // It only accepts requests from the addresses listed in its config and with the right token.
 //
-// Config: C:\ProgramData\Sunshine\agent.json (see deploy/agent.json.example), or -config <path>.
+// Config: C:\ProgramData\Sunshine\agent.json (written by deploy/pc/install-agent.ps1), or -config <path>.
 package main
 
 import (
@@ -32,13 +32,16 @@ type config struct {
 type schedule struct {
 	Action string    `json:"action"`
 	At     time.Time `json:"at"`
+	SetAt  time.Time `json:"set_at"`
 }
 
 type agent struct {
 	cfg   config
 	allow map[string]bool
 	sys   system
+	state string // file that remembers the schedule over an agent restart ("" = don't)
 
+	op    sync.Mutex // one power/schedule command at a time
 	mu    sync.Mutex
 	sched *schedule
 }
@@ -65,6 +68,8 @@ func main() {
 		f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err == nil {
 			log.SetOutput(f)
+		} else {
+			log.Printf("log file: %v", err)
 		}
 	}
 	cfg, err := loadConfig(*cfgPath)
@@ -72,6 +77,8 @@ func main() {
 		log.Fatal(err)
 	}
 	a := newAgent(cfg, osSystem{})
+	a.state = filepath.Join(filepath.Dir(*cfgPath), "schedule.json")
+	a.restoreSchedule()
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           a.handler(),
@@ -140,6 +147,53 @@ func (a *agent) guard(next http.Handler) http.Handler {
 	})
 }
 
+// setSched replaces the remembered schedule (nil = none), in memory and on disk.
+func (a *agent) setSched(s *schedule) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sched = s
+	if a.state == "" {
+		return
+	}
+	var err error
+	if s == nil {
+		if err = os.Remove(a.state); errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+	} else {
+		b, _ := json.Marshal(s)
+		err = os.WriteFile(a.state, b, 0o600)
+	}
+	if err != nil {
+		log.Printf("schedule file: %v", err)
+	}
+}
+
+// restoreSchedule picks the schedule up again after an agent restart. Windows drops its own
+// countdown on reboot, so one made before this boot is gone.
+func (a *agent) restoreSchedule() {
+	b, err := os.ReadFile(a.state)
+	if err != nil {
+		return
+	}
+	var s schedule
+	boot := time.Now().Add(-a.sys.Uptime())
+	if json.Unmarshal(b, &s) != nil || !s.At.After(time.Now()) || s.SetAt.Before(boot) {
+		a.setSched(nil)
+		return
+	}
+	a.mu.Lock()
+	a.sched = &s
+	a.mu.Unlock()
+	log.Printf("still scheduled: %s", s.Action)
+}
+
+// abortPending drops any countdown Windows has, ours or not: a second one would be refused.
+func (a *agent) abortPending() {
+	_ = a.sys.Abort() // fails when there is none
+	a.setSched(nil)
+}
+
 func (a *agent) currentSchedule() *schedule {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -202,13 +256,9 @@ func (a *agent) power(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "action must be shutdown, restart or sleep")
 		return
 	}
-	// A pending scheduled shutdown blocks a new one, and sleep should not leave it hanging around.
-	if a.currentSchedule() != nil {
-		_ = a.sys.Abort()
-		a.mu.Lock()
-		a.sched = nil
-		a.mu.Unlock()
-	}
+	a.op.Lock()
+	defer a.op.Unlock()
+	a.abortPending()
 	log.Printf("power %s", in.Action)
 	if in.Action == "sleep" {
 		go func() {
@@ -246,28 +296,27 @@ func (a *agent) setSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("minutes must be 1..%d", maxScheduleMinutes))
 		return
 	}
-	if a.currentSchedule() != nil {
-		_ = a.sys.Abort()
-	}
+	a.op.Lock()
+	defer a.op.Unlock()
+	a.abortPending()
 	d := time.Duration(in.Minutes) * time.Minute
 	if err := a.sys.Shutdown(d, in.Action == "restart"); err != nil {
 		writeErr(w, 500, "schedule failed: "+err.Error())
 		return
 	}
-	s := &schedule{Action: in.Action, At: time.Now().Add(d)}
-	a.mu.Lock()
-	a.sched = s
-	a.mu.Unlock()
+	now := time.Now()
+	s := &schedule{Action: in.Action, At: now.Add(d), SetAt: now}
+	a.setSched(s)
 	log.Printf("scheduled %s in %d min", in.Action, in.Minutes)
 	writeJSON(w, 200, map[string]any{"ok": true, "action": s.Action, "at": s.At.UTC().Format(time.RFC3339)})
 }
 
 func (a *agent) cancelSchedule(w http.ResponseWriter, _ *http.Request) {
+	a.op.Lock()
+	defer a.op.Unlock()
+	had := a.currentSchedule() != nil
 	err := a.sys.Abort()
-	a.mu.Lock()
-	had := a.sched != nil
-	a.sched = nil
-	a.mu.Unlock()
+	a.setSched(nil)
 	if err != nil && had {
 		log.Printf("abort: %v", err)
 	}

@@ -1,16 +1,15 @@
 package com.h4ru.sunshine
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.view.View
 import android.widget.RemoteViews
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -19,23 +18,13 @@ class PowerWidget : AppWidgetProvider() {
 
     override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
         render(ctx, mgr, ids)
-        if (Repo.config.value == null) return
-        val pending = goAsync()
-        CoroutineScope(Dispatchers.Main).launch {
-            try { Repo.refresh() } finally { pending.finish() }
-        }
+        if (Repo.config.value != null) RelayJob.refresh(ctx)
     }
 
     override fun onReceive(ctx: Context, intent: Intent) {
         when (intent.action) {
-            ACTION_WIDGET_WAKE, ACTION_WIDGET_REFRESH -> {
-                val pending = goAsync()
-                CoroutineScope(Dispatchers.Main).launch {
-                    try {
-                        if (intent.action == ACTION_WIDGET_WAKE) Repo.run(Command.Wake) else Repo.refresh()
-                    } finally { pending.finish() }
-                }
-            }
+            ACTION_WIDGET_WAKE -> RelayJob.wake(ctx)
+            ACTION_WIDGET_REFRESH -> if (Repo.config.value != null) RelayJob.refresh(ctx)
             else -> super.onReceive(ctx, intent)
         }
     }
@@ -48,7 +37,23 @@ class PowerWidget : AppWidgetProvider() {
         fun updateAll(ctx: Context) {
             val mgr = AppWidgetManager.getInstance(ctx)
             val ids = mgr.getAppWidgetIds(ComponentName(ctx, PowerWidget::class.java))
-            if (ids.isNotEmpty()) render(ctx, mgr, ids)
+            if (ids.isEmpty()) return
+            render(ctx, mgr, ids)
+            followUp(ctx)
+        }
+
+        /** While the PC is turning on or off, check again soon; the regular update is only every 30 minutes. */
+        private fun followUp(ctx: Context) {
+            val pi = PendingIntent.getBroadcast(
+                ctx, 14, Intent(ctx, PowerWidget::class.java).setAction(ACTION_WIDGET_REFRESH),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val am = ctx.getSystemService(AlarmManager::class.java)
+            when (Repo.cached().state) {
+                PcState.WAKING, PcState.STOPPING ->
+                    am.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 20_000, pi)
+                else -> am.cancel(pi)
+            }
         }
 
         private fun render(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
@@ -71,8 +76,7 @@ class PowerWidget : AppWidgetProvider() {
             val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             fun activity(action: String?, code: Int) = PendingIntent.getActivity(
                 ctx, code,
-                Intent(ctx, MainActivity::class.java).apply {
-                    this.action = action ?: Intent.ACTION_MAIN
+                (if (action != null) commandIntent(ctx, action) else Intent(ctx, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }, flags,
             )

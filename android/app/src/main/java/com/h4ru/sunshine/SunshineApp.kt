@@ -1,9 +1,8 @@
 package com.h4ru.sunshine
 
 import android.app.Application
-import android.content.ComponentName
 import android.content.Context
-import android.service.quicksettings.TileService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.time.Instant
@@ -16,12 +15,25 @@ class SunshineApp : Application() {
     }
 }
 
+/** Like runCatching, but leaving the screen mid-request is not a failure to report. */
+private suspend fun <T> attempt(block: suspend () -> T): Result<T> = try {
+    Result.success(block())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    Result.failure(e)
+}
+
 /** What the tile and widget show when they can't ask the server right now. */
 data class CachedStatus(val state: PcState?, val name: String, val scheduleAt: Instant?, val error: String?)
 
 object Repo {
     private lateinit var app: Context
     private var api: SunshineApi? = null
+
+    /** Goes up whenever the cached status may have changed; the tile redraws on it. */
+    private val _changes = MutableStateFlow(0)
+    val changes: StateFlow<Int> = _changes
 
     private val _config = MutableStateFlow<SunshineConfig?>(null)
     val config: StateFlow<SunshineConfig?> = _config
@@ -67,7 +79,7 @@ object Repo {
     /** Asks the server; updates the cache, widget and tile. */
     suspend fun refresh(): Result<PcStatus> {
         val a = api ?: return Result.failure(ApiException("먼저 설정 파일을 가져와 주세요."))
-        val r = runCatching { a.status() }
+        val r = attempt { a.status() }
         r.onSuccess { saveCache(it.state, it.schedule?.at, null) }
             .onFailure { saveCache(null, null, it.message) }
         notifySurfaces()
@@ -77,7 +89,7 @@ object Repo {
     /** Runs one command and refreshes. Returns an error message or null. */
     suspend fun run(cmd: Command): String? {
         val a = api ?: return "먼저 설정 파일을 가져와 주세요."
-        val r = runCatching {
+        val r = attempt {
             when (cmd) {
                 Command.Wake -> a.wake()
                 Command.Shutdown -> a.power("shutdown")
@@ -93,8 +105,8 @@ object Repo {
 
     fun notifySurfaces() {
         if (!::app.isInitialized) return
+        _changes.value++
         PowerWidget.updateAll(app)
-        runCatching { TileService.requestListeningState(app, ComponentName(app, PowerTileService::class.java)) }
     }
 }
 

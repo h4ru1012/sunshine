@@ -2,7 +2,7 @@
 // It sends Wake-on-LAN packets and forwards power commands to sunshine-agent on the PC.
 // It is meant to sit behind nginx (TLS + client certificate) and listens on localhost only.
 //
-// Settings come from environment variables (see deploy/relay.env.example).
+// Settings come from environment variables (see deploy/pi/relay.env.example).
 package main
 
 import (
@@ -88,10 +88,12 @@ type relay struct {
 	lastWake        time.Time
 	lastPower       time.Time // last shutdown/restart/sleep we forwarded
 	lastPowerAction string
+	lastDown        time.Time // last time the agent did not answer
 	fails           map[string][]time.Time
 	wakeUntil       time.Time // keep re-sending wake packets until then (or until the agent answers)
 	wakeLoop        bool
 	rawWarned       bool
+	wakeEvery       time.Duration
 }
 
 const (
@@ -116,6 +118,8 @@ func main() {
 		cfg:    cfg,
 		client: &http.Client{Timeout: 4 * time.Second},
 		fails:  map[string][]time.Time{},
+
+		wakeEvery: wakeEvery,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
@@ -205,32 +209,63 @@ func (r *relay) callAgent(ctx context.Context, method, path string, body []byte)
 	return resp.StatusCode, b, err
 }
 
+// probeAgent asks the agent for its status and remembers when it did not answer.
+// authErr means the PC is on but refused our token or address.
+func (r *relay) probeAgent(ctx context.Context) (agent map[string]any, up, authErr bool) {
+	code, body, err := r.callAgent(ctx, "GET", "/status", nil)
+	switch {
+	case err == nil && code == 200:
+		_ = json.Unmarshal(body, &agent)
+		return agent, true, false
+	case err == nil && (code == 401 || code == 403):
+		return nil, true, true
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, false, false // the phone hung up; says nothing about the PC
+	}
+	r.mu.Lock()
+	r.lastDown = time.Now()
+	r.mu.Unlock()
+	return nil, false, false
+}
+
+// goingDown: a power command went out a moment ago and this is still the same boot,
+// so an answering agent does not mean the PC is staying on. Callers hold r.mu.
+func (r *relay) goingDown(agent map[string]any, now time.Time) bool {
+	if r.lastPower.IsZero() || now.Sub(r.lastPower) >= powerGrace || r.lastDown.After(r.lastPower) {
+		return false
+	}
+	up, ok := agent["uptime_seconds"].(float64)
+	return ok && now.Add(-time.Duration(up)*time.Second).Before(r.lastPower)
+}
+
 // ---- handlers ----
 
 func (r *relay) status(w http.ResponseWriter, req *http.Request) {
 	ctx, cancel := context.WithTimeout(req.Context(), 2500*time.Millisecond)
 	defer cancel()
-	code, body, err := r.callAgent(ctx, "GET", "/status", nil)
+	agent, up, authErr := r.probeAgent(ctx)
 
+	now := time.Now()
 	r.mu.Lock()
 	lastWake, lastPower, lastAction := r.lastWake, r.lastPower, r.lastPowerAction
+	goingDown := r.goingDown(agent, now)
 	r.mu.Unlock()
-	now := time.Now()
 
 	out := map[string]any{"checked_at": now.UTC().Format(time.RFC3339)}
 	powerRecent := !lastPower.IsZero() && lastPower.After(lastWake)
-	if err == nil && code == 200 {
-		var agent map[string]any
-		_ = json.Unmarshal(body, &agent)
-		out["agent"] = agent
+	if up {
 		out["state"] = "on"
-		// Still the same boot as when the command went out -> it is on its way down.
-		if powerRecent && now.Sub(lastPower) < powerGrace {
-			up, _ := agent["uptime_seconds"].(float64)
-			if now.Add(-time.Duration(up) * time.Second).Before(lastPower) {
-				out["state"] = "stopping"
-				out["stopping_action"] = lastAction
-			}
+		if authErr {
+			out["agent_error"] = "auth"
+		} else {
+			out["agent"] = agent
+		}
+		if goingDown && powerRecent {
+			out["state"] = "stopping"
+			out["stopping_action"] = lastAction
+		} else if goingDown {
+			out["state"] = "waking" // asked to wake again before it finished going down
 		}
 	} else {
 		out["state"] = "off"
@@ -268,18 +303,22 @@ func (r *relay) sendWake() error {
 	return nil
 }
 
-func (r *relay) agentUp() bool {
+// awake reports whether the PC is up and staying up.
+func (r *relay) awake() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	code, _, err := r.callAgent(ctx, "GET", "/status", nil)
-	return err == nil && code == 200
+	agent, up, _ := r.probeAgent(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return up && !r.goingDown(agent, time.Now())
 }
 
-// keepWaking re-sends the wake packet every wakeEvery until wakeUntil or the agent answers.
+// keepWaking re-sends the wake packet every wakeEvery until wakeUntil or the PC is up.
+// An agent that is still answering while Windows shuts down does not count.
 func (r *relay) keepWaking() {
 	n := 1
 	for {
-		time.Sleep(wakeEvery)
+		time.Sleep(r.wakeEvery)
 		r.mu.Lock()
 		done := time.Now().After(r.wakeUntil)
 		if done {
@@ -287,10 +326,10 @@ func (r *relay) keepWaking() {
 		}
 		r.mu.Unlock()
 		if done {
-			log.Printf("wake: gave up after %d sends", n)
+			log.Printf("wake: stopped after %d sends", n)
 			return
 		}
-		if r.agentUp() {
+		if r.awake() {
 			r.mu.Lock()
 			r.wakeLoop = false
 			r.mu.Unlock()
@@ -344,8 +383,12 @@ func (r *relay) power(w http.ResponseWriter, req *http.Request) {
 		writeErr(w, 502, "PC is not answering")
 		return
 	}
+	if agentRefused(w, code) {
+		return
+	}
 	if code == 200 {
 		r.mu.Lock()
+		r.wakeUntil = time.Time{} // do not wake it again unless asked after this
 		r.lastPower = time.Now()
 		r.lastPowerAction = in.Action
 		r.mu.Unlock()
@@ -370,9 +413,29 @@ func (r *relay) forward(method, path string) http.HandlerFunc {
 			writeErr(w, 502, "PC is not answering")
 			return
 		}
+		if agentRefused(w, code) {
+			return
+		}
+		if method == "DELETE" && code == 200 {
+			// This also aborts a shutdown that was still counting down.
+			r.mu.Lock()
+			r.lastPower = time.Time{}
+			r.mu.Unlock()
+		}
 		log.Printf("%s %s by %s -> %d", method, path, clientIP(req), code)
 		writeRaw(w, code, out)
 	}
+}
+
+// agentRefused answers for an agent that rejected the relay itself, so the phone does not
+// take it for a problem with its own token.
+func agentRefused(w http.ResponseWriter, code int) bool {
+	if code != 401 && code != 403 {
+		return false
+	}
+	log.Printf("agent refused the relay: %d", code)
+	writeJSON(w, 502, map[string]any{"ok": false, "code": "agent_auth", "error": "the PC agent refused the relay"})
+	return true
 }
 
 // ---- helpers ----

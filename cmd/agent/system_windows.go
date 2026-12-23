@@ -20,9 +20,9 @@ var (
 type osSystem struct{}
 
 func runShutdown(args ...string) error {
-	out, err := exec.Command("shutdown.exe", args...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%v: %s", err, out)
+	// Its messages come in the PC's code page, not UTF-8, so report only the exit code.
+	if err := exec.Command("shutdown.exe", args...).Run(); err != nil {
+		return fmt.Errorf("shutdown.exe: %w", err)
 	}
 	return nil
 }

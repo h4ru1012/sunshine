@@ -36,13 +36,18 @@ data class PcStatus(
     val uptimeSeconds: Long?,
     val schedule: Schedule?,
     val checkedAt: Instant,
-    val route: String,          // "집 와이파이" / "WireGuard" / "인터넷"
+    val route: String,          // "와이파이" / "VPN" / "모바일 데이터"
+    val warning: String?,       // the PC is on but something needs fixing
 )
 
 class ApiException(message: String) : Exception(message)
 
 /** Talks to sunshine-relay through nginx with the client certificate and token. */
 class SunshineApi(private val ctx: Context, private val cfg: SunshineConfig) {
+
+    private companion object {
+        const val AGENT_AUTH = "PC는 켜져 있지만 에이전트가 요청을 거절했어요. 에이전트 토큰을 확인해 주세요."
+    }
 
     private enum class Net { WIFI, VPN, OTHER }
 
@@ -104,7 +109,7 @@ class SunshineApi(private val ctx: Context, private val cfg: SunshineConfig) {
 
     private fun routeName(): String = when (currentNet()) {
         Net.WIFI -> "와이파이"
-        Net.VPN -> "WireGuard"
+        Net.VPN -> "VPN"
         Net.OTHER -> "모바일 데이터"
     }
 
@@ -127,7 +132,11 @@ class SunshineApi(private val ctx: Context, private val cfg: SunshineConfig) {
                                 400 -> if (text.contains("SSL certificate")) "인증서를 거절당했어요." else json.optString("error", "잘못된 요청이에요.")
                                 401 -> "토큰이 맞지 않아요."
                                 429 -> "실패가 많아서 잠시 막혔어요. 15분 뒤에 다시 해 주세요."
-                                502 -> "PC가 응답하지 않아요."
+                                502 -> when {
+                                    json.optString("code") == "agent_auth" -> AGENT_AUTH
+                                    json.has("error") -> "PC가 응답하지 않아요."
+                                    else -> "라즈베리파이의 Sunshine 서비스가 멈춰 있어요."
+                                }
                                 else -> json.optString("error", "서버 오류 (${resp.code})")
                             }
                         )
@@ -169,6 +178,7 @@ class SunshineApi(private val ctx: Context, private val cfg: SunshineConfig) {
             schedule = sched,
             checkedAt = Instant.now(),
             route = routeName(),
+            warning = if (j.optString("agent_error") == "auth") AGENT_AUTH else null,
         )
     }
 

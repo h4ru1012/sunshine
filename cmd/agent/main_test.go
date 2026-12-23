@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +15,8 @@ import (
 type fakeSys struct {
 	mu    sync.Mutex
 	calls []string
+	fail  bool
+	up    time.Duration
 }
 
 func (f *fakeSys) add(s string) { f.mu.Lock(); f.calls = append(f.calls, s); f.mu.Unlock() }
@@ -22,16 +26,19 @@ func (f *fakeSys) Shutdown(d time.Duration, restart bool) error {
 	} else {
 		f.add("shutdown " + d.String())
 	}
+	if f.fail {
+		return errors.New("refused")
+	}
 	return nil
 }
 func (f *fakeSys) Abort() error          { f.add("abort"); return nil }
 func (f *fakeSys) Sleep() error          { f.add("sleep"); return nil }
-func (f *fakeSys) Uptime() time.Duration { return time.Hour }
+func (f *fakeSys) Uptime() time.Duration { return f.up }
 
 const tok = "0123456789abcdef0123456789abcdef"
 
 func setup() (*agent, *fakeSys, http.Handler) {
-	fs := &fakeSys{}
+	fs := &fakeSys{up: time.Hour}
 	a := newAgent(config{Token: tok, Allow: []string{"192.0.2.1"}}, fs)
 	return a, fs, a.handler()
 }
@@ -84,7 +91,7 @@ func TestScheduleFlow(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"cancelled":true`) {
 		t.Fatalf("cancel: %s", w.Body)
 	}
-	want := []string{"shutdown 30m0s", "abort", "restart 10m0s", "abort"}
+	want := []string{"abort", "shutdown 30m0s", "abort", "restart 10m0s", "abort"}
 	if strings.Join(fs.calls, "|") != strings.Join(want, "|") {
 		t.Fatalf("calls %v want %v", fs.calls, want)
 	}
@@ -99,11 +106,46 @@ func TestPowerClearsSchedule(t *testing.T) {
 	if a.currentSchedule() != nil {
 		t.Fatal("schedule should be cleared")
 	}
-	want := "shutdown 30m0s|abort|shutdown 5s"
+	want := "abort|shutdown 30m0s|abort|shutdown 5s"
 	if got := strings.Join(fs.calls, "|"); got != want {
 		t.Fatalf("calls %s want %s", got, want)
 	}
 	if w := do(h, "POST", "/power", `{"action":"format c:"}`, "192.0.2.1", tok); w.Code != 400 {
 		t.Fatalf("bad action: %d", w.Code)
+	}
+}
+
+func TestFailedRescheduleShowsNothing(t *testing.T) {
+	a, fs, h := setup()
+	do(h, "POST", "/schedule", `{"minutes":30}`, "192.0.2.1", tok)
+	fs.fail = true
+	if w := do(h, "POST", "/schedule", `{"minutes":60}`, "192.0.2.1", tok); w.Code != 500 {
+		t.Fatalf("want 500, got %d", w.Code)
+	}
+	if a.currentSchedule() != nil {
+		t.Fatal("the old schedule was aborted, it must not be shown")
+	}
+}
+
+func TestScheduleSurvivesAgentRestart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "schedule.json")
+	a, fs, h := setup()
+	a.state = file
+	do(h, "POST", "/schedule", `{"minutes":30}`, "192.0.2.1", tok)
+
+	b := newAgent(a.cfg, fs)
+	b.state = file
+	b.restoreSchedule()
+	if s := b.currentSchedule(); s == nil || s.Action != "shutdown" {
+		t.Fatalf("schedule lost: %v", s)
+	}
+
+	time.Sleep(20 * time.Millisecond)
+	fs.up = time.Millisecond // the PC rebooted since
+	c := newAgent(a.cfg, fs)
+	c.state = file
+	c.restoreSchedule()
+	if c.currentSchedule() != nil {
+		t.Fatal("a schedule from before the reboot must be dropped")
 	}
 }

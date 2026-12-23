@@ -9,6 +9,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -16,11 +17,20 @@ import kotlinx.coroutines.launch
 /** Quick settings tile: shows the PC state; tap = turn on, or (when on) ask before turning off. */
 class PowerTileService : TileService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var watching: Job? = null
 
     override fun onStartListening() {
         super.onStartListening()
-        render()
-        if (Repo.config.value != null) scope.launch { Repo.refresh(); render() }
+        listening = true
+        watching?.cancel()
+        watching = scope.launch { Repo.changes.collect { render() } }
+        if (Repo.config.value != null) RelayJob.refresh(this)
+    }
+
+    override fun onStopListening() {
+        listening = false
+        watching?.cancel()
+        super.onStopListening()
     }
 
     override fun onClick() {
@@ -34,15 +44,14 @@ class PowerTileService : TileService() {
             PcState.WAKING, PcState.STOPPING -> openApp(null)
             else -> {
                 qsTile?.apply { state = Tile.STATE_ACTIVE; setSub("켜는 중…"); updateTile() }
-                scope.launch { Repo.run(Command.Wake); render() }
+                RelayJob.wake(this)
             }
         }
     }
 
     @SuppressLint("StartActivityAndCollapseDeprecated")
     private fun openApp(action: String?) {
-        val i = Intent(this, MainActivity::class.java).apply {
-            this.action = action ?: Intent.ACTION_MAIN
+        val i = (if (action != null) commandIntent(this, action) else Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         if (Build.VERSION.SDK_INT >= 34) {
@@ -74,7 +83,15 @@ class PowerTileService : TileService() {
     }
 
     override fun onDestroy() {
+        listening = false
         scope.cancel()
         super.onDestroy()
+    }
+
+    companion object {
+        /** True while the quick settings panel shows the tile. */
+        @Volatile
+        var listening = false
+            private set
     }
 }
