@@ -54,7 +54,7 @@
         android:minWidth="64dp"
         android:paddingStart="16dp"
         android:paddingEnd="16dp"
-        android:text="끄기"
+        android:text="@string/sc_shutdown"
         android:textColor="#FFFFFFFF"
         android:textSize="14sp"
         android:textStyle="bold" />

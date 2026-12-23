@@ -15,7 +15,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
- * Home screen widget: state and a button (켜기, or 끄기 which asks in the app).
+ * Home screen widget: state and a button (켜기, or 종료 which asks in the app).
  * One provider class per size, because the widget picker lists providers. This one is 4x1;
  * its class name must stay, or widgets already on the home screen disappear.
  */
@@ -86,16 +86,18 @@ open class PowerWidget : AppWidgetProvider() {
             val wide = layout == R.layout.widget_power || layout == R.layout.widget_power_4x2
             val off = c.scheduleAt?.let { timeFmt.format(it) }
 
+            val verb = if (c.scheduleAction == "restart") "재시작" else "종료"
+
             val (text, dot) = when {
-                !configured -> (if (wide) "설정이 필요해요" else "설정 필요") to R.drawable.dot_off
+                !configured -> "설정 필요" to R.drawable.dot_off
                 c.state == PcState.ON -> when {
                     off == null -> "켜짐"
-                    wide -> "켜짐 · ${off}에 꺼져요"
+                    wide -> "켜짐 · $off $verb 예정"
                     small -> "~$off"
-                    else -> "${off}에 꺼짐"
+                    else -> "$off $verb"
                 } to R.drawable.dot_on
                 c.state == PcState.WAKING -> "켜는 중…" to R.drawable.dot_warn
-                c.state == PcState.STOPPING -> "끄는 중…" to R.drawable.dot_warn
+                c.state == PcState.STOPPING -> "종료 중…" to R.drawable.dot_warn
                 c.state == PcState.OFF -> "꺼짐" to R.drawable.dot_off
                 else -> (if (wide) "연결 안 됨 · 눌러서 다시 확인" else "연결 안 됨") to R.drawable.dot_off
             }
@@ -125,7 +127,7 @@ open class PowerWidget : AppWidgetProvider() {
             if (small) {
                 v.setInt(R.id.widget_icon, "setBackgroundResource", dot)
                 v.setOnClickPendingIntent(R.id.widget_root, press ?: open)
-                val hint = when { press == null -> ""; on -> ", 눌러서 끄기"; else -> ", 눌러서 켜기" }
+                val hint = when { press == null -> ""; on -> ", 눌러서 종료"; else -> ", 눌러서 켜기" }
                 v.setContentDescription(R.id.widget_root, "${c.name} $text$hint")
                 return v
             }
@@ -138,7 +140,7 @@ open class PowerWidget : AppWidgetProvider() {
             val button = if (icon) R.id.widget_icon else R.id.widget_button
             v.setViewVisibility(button, if (press != null) View.VISIBLE else View.GONE)
             if (press != null) {
-                val label = if (on) "끄기" else "켜기"
+                val label = if (on) "종료" else "켜기"
                 if (icon) v.setContentDescription(button, label) else v.setTextViewText(button, label)
                 v.setInt(button, "setBackgroundResource", if (on) R.drawable.widget_btn_danger else R.drawable.widget_btn_primary)
                 v.color(ctx, button, if (icon) "setColorFilter" else "setTextColor", if (on) R.color.w_on_danger else R.color.w_on_primary)
@@ -152,7 +154,7 @@ open class PowerWidget : AppWidgetProvider() {
                 v.setViewVisibility(R.id.widget_schedule, vis)
                 if (on) {
                     v.setOnClickPendingIntent(R.id.widget_restart, activity(ACTION_RESTART, 15))
-                    v.setTextViewText(R.id.widget_schedule, if (off != null) "예약 취소" else "30분 뒤 끄기")
+                    v.setTextViewText(R.id.widget_schedule, if (off != null) "예약 취소" else "30분 뒤 종료")
                     v.setOnClickPendingIntent(R.id.widget_schedule, if (off != null) activity(ACTION_CANCEL, 16) else activity(ACTION_SCHEDULE_30, 17))
                 }
             }

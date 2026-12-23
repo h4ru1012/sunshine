@@ -136,8 +136,8 @@ private fun fmtAgo(t: Instant?): String {
 }
 
 private enum class Confirm(val title: String, val body: String, val button: String, val cmd: Command) {
-    Shutdown("PC를 끌까요?", "5초 뒤에 꺼져요. 저장 안 한 작업은 사라져요.", "끄기", Command.Shutdown),
-    Restart("PC를 재시작할까요?", "5초 뒤에 재시작해요. 저장 안 한 작업은 사라져요.", "재시작", Command.Restart),
+    Shutdown("PC를 종료할까요?", "5초 뒤에 종료돼요. 저장하지 않은 작업은 사라져요.", "종료", Command.Shutdown),
+    Restart("PC를 재시작할까요?", "5초 뒤에 재시작돼요. 저장하지 않은 작업은 사라져요.", "재시작", Command.Restart),
     Sleep("PC를 절전할까요?", "켜기 버튼으로 다시 깨울 수 있어요.", "절전", Command.Sleep),
 }
 
@@ -189,7 +189,7 @@ private fun SetupScreen() {
     ) {
         Text("Sunshine", fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, color = p.text)
         Spacer(Modifier.height(8.dp))
-        Text("폰으로 PC를 켜고 꺼요.\nPC에서 만든 설정 파일(sunshine-setup.json)을 가져와 주세요.",
+        Text("폰으로 PC를 켜고 종료해요.\nPC에서 만든 설정 파일(sunshine-setup.json)을 가져와 주세요.",
             fontSize = 15.sp, color = p.muted, lineHeight = 22.sp)
         Spacer(Modifier.height(24.dp))
         BigButton("설정 파일 가져오기", p.primary, p.onPrimary, Modifier.fillMaxWidth().height(56.dp), onClick = import)
@@ -251,7 +251,7 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
             ACTION_WAKE -> run(Command.Wake, "켜기 신호를 보냈어요.")
             ACTION_SHUTDOWN -> confirm = Confirm.Shutdown
             ACTION_RESTART -> confirm = Confirm.Restart
-            ACTION_SCHEDULE_30 -> run(Command.Schedule(30), "30분 뒤에 꺼져요.")
+            ACTION_SCHEDULE_30 -> run(Command.Schedule(30), "30분 뒤에 종료돼요.")
             ACTION_CANCEL -> run(Command.CancelSchedule, "예약을 취소했어요.")
         }
         if (pendingAction != null) consumeAction()
@@ -284,7 +284,7 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
                 Icon(painterResource(R.drawable.ic_timer), null, tint = p.warnSub, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    val verb = if (sch.action == "restart") "재시작돼요" else "꺼져요"
+                    val verb = if (sch.action == "restart") "재시작돼요" else "종료돼요"
                     Text("${timeFmt.format(sch.at)}에 $verb", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = p.warnText)
                     Text("${fmtDuration(remain + 59)} 남음", fontSize = 12.sp, color = p.warnSub)
                 }
@@ -302,12 +302,12 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
         when (s?.state) {
             PcState.ON -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Tile("끄기", R.drawable.ic_power, p.danger, p.onDanger, !busy, Modifier.weight(1f)) { confirm = Confirm.Shutdown }
+                    Tile("종료", R.drawable.ic_power, p.danger, p.onDanger, !busy, Modifier.weight(1f)) { confirm = Confirm.Shutdown }
                     Tile("재시작", R.drawable.ic_restart, p.card, p.text, !busy, Modifier.weight(1f)) { confirm = Confirm.Restart }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Tile("절전", R.drawable.ic_sleep, p.card, p.text, !busy, Modifier.weight(1f)) { confirm = Confirm.Sleep }
-                    Tile("끄기 예약", R.drawable.ic_timer, p.card, p.text, !busy, Modifier.weight(1f)) { showSchedule = true }
+                    Tile("종료 예약", R.drawable.ic_timer, p.card, p.text, !busy, Modifier.weight(1f)) { showSchedule = true }
                 }
             }
             PcState.OFF -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -323,7 +323,7 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
                 CircularProgressIndicator(Modifier.size(28.dp), color = p.text, strokeWidth = 3.dp)
                 Spacer(Modifier.width(16.dp))
                 Column {
-                    Text(if (s.state == PcState.WAKING) "켜는 중이에요" else "끄는 중이에요", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = p.text)
+                    Text(if (s.state == PcState.WAKING) "켜는 중" else "종료 중", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = p.text)
                     Text(if (s.state == PcState.WAKING) "3분이 지나도 안 켜지면 BIOS의 Wake on LAN 설정을 확인해 주세요." else "잠시 뒤 꺼짐으로 바뀌어요.",
                         fontSize = 13.sp, color = p.muted)
                 }
@@ -361,7 +361,7 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
             onDismiss = { showSchedule = false },
             onPick = { minutes, action ->
                 showSchedule = false
-                val verb = if (action == "restart") "재시작돼요" else "꺼져요"
+                val verb = if (action == "restart") "재시작돼요" else "종료돼요"
                 run(Command.Schedule(minutes, action), "${fmtDuration(minutes * 60L)} 뒤에 $verb.")
             },
         )
@@ -372,11 +372,11 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
 private fun StatusCard(cfg: SunshineConfig, s: PcStatus?, tick: Int) {
     val p = LocalPalette.current
     val (label, color, iconBg) = when (s?.state) {
-        PcState.ON -> Triple("켜져 있어요", p.ok, p.okBg)
-        PcState.OFF -> Triple("꺼져 있어요", p.muted, p.offBg)
+        PcState.ON -> Triple("켜짐", p.ok, p.okBg)
+        PcState.OFF -> Triple("꺼짐", p.muted, p.offBg)
         PcState.WAKING -> Triple("켜는 중", p.warnSub, p.warnBg)
-        PcState.STOPPING -> Triple("끄는 중", p.warnSub, p.warnBg)
-        null -> Triple("확인하는 중", p.muted, p.offBg)
+        PcState.STOPPING -> Triple("종료 중", p.warnSub, p.warnBg)
+        null -> Triple("확인 중", p.muted, p.offBg)
     }
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.card).padding(20.dp),
@@ -398,7 +398,7 @@ private fun StatusCard(cfg: SunshineConfig, s: PcStatus?, tick: Int) {
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
         Row(Modifier.fillMaxWidth()) {
-            Stat("켜진 시간", s?.uptimeSeconds?.takeIf { s.state == PcState.ON || s.state == PcState.STOPPING }?.let { fmtDuration(it) } ?: "-", Modifier.weight(1f))
+            Stat("업타임", s?.uptimeSeconds?.takeIf { s.state == PcState.ON || s.state == PcState.STOPPING }?.let { fmtDuration(it) } ?: "-", Modifier.weight(1f))
             Stat("연결", s?.route ?: "-", Modifier.weight(1f))
             Stat("확인", remember(tick, s) { fmtAgo(s?.checkedAt) }, Modifier.weight(1f))
         }
@@ -489,7 +489,7 @@ private fun ScheduleSheet(onDismiss: () -> Unit, onPick: (Int, String) -> Unit) 
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("예약", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = p.text)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("shutdown" to "끄기", "restart" to "재시작").forEachIndexed { i, (v, l) ->
+                listOf("shutdown" to "종료", "restart" to "재시작").forEachIndexed { i, (v, l) ->
                     SegmentedButton(
                         selected = action == v, onClick = { action = v },
                         shape = SegmentedButtonDefaults.itemShape(i, 2),
@@ -517,7 +517,7 @@ private fun ScheduleSheet(onDismiss: () -> Unit, onPick: (Int, String) -> Unit) 
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
-            val verb = if (action == "restart") "재시작" else "끄기"
+            val verb = if (action == "restart") "재시작" else "종료"
             val label = picked?.let { "${fmtDuration(it * 60L)} 뒤 (${timeFmt.format(Instant.now().plusSeconds(it * 60L))}) $verb" }
             BigButton(
                 label ?: "시간을 확인해 주세요",
@@ -553,8 +553,8 @@ private fun SettingsScreen(cfg: SunshineConfig, close: () -> Unit) {
         ) {
             Info("PC 이름", cfg.pcName)
             Info("서버 주소", cfg.host)
-            Info("집 와이파이에서", cfg.lan ?: "-")
-            Info("WireGuard에서", cfg.vpn ?: "-")
+            Info("LAN 주소", cfg.lan ?: "-")
+            Info("WireGuard 주소", cfg.vpn ?: "-")
             Info("인증서", cfg.certificate.subjectX500Principal.name.removePrefix("CN="))
             Info("인증서 만료", dateFmt.format(cfg.certificate.notAfter.toInstant()))
             Info("토큰", "••••" + cfg.token.takeLast(4))

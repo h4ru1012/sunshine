@@ -75,7 +75,7 @@ class PowerTileService : TileService() {
             Repo.config.value == null -> { t.state = Tile.STATE_INACTIVE; t.setSub("설정 필요") }
             c.state == PcState.ON -> { t.state = Tile.STATE_ACTIVE; t.setSub(if (c.scheduleAt != null) "켜짐 · 예약 있음" else "켜짐") }
             c.state == PcState.WAKING -> { t.state = Tile.STATE_ACTIVE; t.setSub("켜는 중…") }
-            c.state == PcState.STOPPING -> { t.state = Tile.STATE_INACTIVE; t.setSub("끄는 중…") }
+            c.state == PcState.STOPPING -> { t.state = Tile.STATE_INACTIVE; t.setSub("종료 중…") }
             c.state == PcState.OFF -> { t.state = Tile.STATE_INACTIVE; t.setSub("꺼짐 · 눌러서 켜기") }
             else -> { t.state = Tile.STATE_INACTIVE; t.setSub("연결 안 됨") }
         }

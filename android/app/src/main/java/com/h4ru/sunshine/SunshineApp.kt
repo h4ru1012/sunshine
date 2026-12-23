@@ -25,7 +25,7 @@ private suspend fun <T> attempt(block: suspend () -> T): Result<T> = try {
 }
 
 /** What the tile and widget show when they can't ask the server right now. */
-data class CachedStatus(val state: PcState?, val name: String, val scheduleAt: Instant?, val error: String?)
+data class CachedStatus(val state: PcState?, val name: String, val scheduleAt: Instant?, val scheduleAction: String?, val error: String?)
 
 object Repo {
     private lateinit var app: Context
@@ -64,13 +64,14 @@ object Repo {
         val state = p.getString("state", null)?.let { runCatching { PcState.valueOf(it) }.getOrNull() }
         val at = p.getLong("schedule_at", 0L).takeIf { it > 0 }?.let { Instant.ofEpochSecond(it) }
             ?.takeIf { it.isAfter(Instant.now()) }
-        return CachedStatus(state, _config.value?.pcName ?: p.getString("name", null) ?: "내 PC", at, p.getString("error", null))
+        return CachedStatus(state, _config.value?.pcName ?: p.getString("name", null) ?: "내 PC", at, p.getString("schedule_action", null), p.getString("error", null))
     }
 
-    private fun saveCache(state: PcState?, scheduleAt: Instant?, error: String?) {
+    private fun saveCache(state: PcState?, schedule: Schedule?, error: String?) {
         prefs.edit()
             .putString("state", state?.name)
-            .putLong("schedule_at", scheduleAt?.epochSecond ?: 0L)
+            .putLong("schedule_at", schedule?.at?.epochSecond ?: 0L)
+            .putString("schedule_action", schedule?.action)
             .putString("error", error)
             .putString("name", _config.value?.pcName)
             .apply()
@@ -80,7 +81,7 @@ object Repo {
     suspend fun refresh(): Result<PcStatus> {
         val a = api ?: return Result.failure(ApiException("먼저 설정 파일을 가져와 주세요."))
         val r = attempt { a.status() }
-        r.onSuccess { saveCache(it.state, it.schedule?.at, null) }
+        r.onSuccess { saveCache(it.state, it.schedule, null) }
             .onFailure { saveCache(null, null, it.message) }
         notifySurfaces()
         return r
