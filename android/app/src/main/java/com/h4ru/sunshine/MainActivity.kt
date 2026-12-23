@@ -198,7 +198,7 @@ private fun SetupScreen() {
             Banner(it, p.errorBg, p.errorText)
         }
         Spacer(Modifier.height(16.dp))
-        Text("가져온 뒤에는 다운로드 폴더의 설정 파일을 지워 주세요.", fontSize = 13.sp, color = p.muted)
+        Text("가져온 뒤에는 다운로드 폴더의 설정 파일을 삭제해 주세요.", fontSize = 13.sp, color = p.muted)
     }
 }
 
@@ -307,7 +307,7 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Tile("절전", R.drawable.ic_sleep, p.card, p.text, !busy, Modifier.weight(1f)) { confirm = Confirm.Sleep }
-                    Tile("예약 끄기", R.drawable.ic_timer, p.card, p.text, !busy, Modifier.weight(1f)) { showSchedule = true }
+                    Tile("끄기 예약", R.drawable.ic_timer, p.card, p.text, !busy, Modifier.weight(1f)) { showSchedule = true }
                 }
             }
             PcState.OFF -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -351,7 +351,7 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
                     run(c.cmd, "${c.button} 명령을 보냈어요.")
                 }) { Text(c.button, color = if (c == Confirm.Sleep) p.text else p.danger, fontWeight = FontWeight.Bold) }
             },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("그만두기", color = p.muted) } },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("취소", color = p.muted) } },
             containerColor = p.card,
         )
     }
@@ -510,7 +510,7 @@ private fun ScheduleSheet(onDismiss: () -> Unit, onPick: (Int, String) -> Unit) 
             OutlinedTextField(
                 value = custom,
                 onValueChange = { v -> custom = v.filter { it.isDigit() }.take(4) },
-                label = { Text("직접 (분, 1~1440)") },
+                label = { Text("직접 입력 (분, 1~1440)") },
                 singleLine = true,
                 isError = picked == null,
                 supportingText = if (picked == null) ({ Text("1~1440 사이로 적어 주세요.") }) else null,
@@ -564,7 +564,7 @@ private fun SettingsScreen(cfg: SunshineConfig, close: () -> Unit) {
         Box(
             Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(20.dp)).border(1.dp, p.danger, RoundedCornerShape(20.dp)),
         ) {
-            BigButton("이 폰에서 설정 지우기", Color.Transparent, p.danger, Modifier.fillMaxSize()) { ask = true }
+            BigButton("이 폰에서 설정 삭제", Color.Transparent, p.danger, Modifier.fillMaxSize()) { ask = true }
         }
         Text("빠른 설정 타일: 알림창을 내려 연필(편집)에서 'PC 전원'을 끌어다 놓아요.\n위젯: 홈 화면을 길게 눌러 위젯에서 Sunshine을 골라요.",
             fontSize = 13.sp, color = p.muted, lineHeight = 20.sp)
@@ -573,10 +573,10 @@ private fun SettingsScreen(cfg: SunshineConfig, close: () -> Unit) {
     if (ask) {
         AlertDialog(
             onDismissRequest = { ask = false },
-            title = { Text("설정을 지울까요?") },
-            text = { Text("인증서와 토큰이 이 폰에서 지워져요. 다시 쓰려면 설정 파일을 또 가져와야 해요.") },
-            confirmButton = { TextButton(onClick = { ask = false; Repo.setConfig(null) }) { Text("지우기", color = p.danger, fontWeight = FontWeight.Bold) } },
-            dismissButton = { TextButton(onClick = { ask = false }) { Text("그만두기", color = p.muted) } },
+            title = { Text("설정을 삭제할까요?") },
+            text = { Text("인증서와 토큰이 이 폰에서 삭제돼요. 다시 쓰려면 설정 파일을 또 가져와야 해요.") },
+            confirmButton = { TextButton(onClick = { ask = false; Repo.setConfig(null) }) { Text("삭제", color = p.danger, fontWeight = FontWeight.Bold) } },
+            dismissButton = { TextButton(onClick = { ask = false }) { Text("취소", color = p.muted) } },
             containerColor = p.card,
         )
     }
