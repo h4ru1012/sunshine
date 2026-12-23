@@ -6,7 +6,7 @@
 
 - **다 됨, 실기기 확인**: 폰 앱(갤럭시 SM-S948N)으로 상태·예약/취소·재시작·끄기→켜기(WoL) — 모바일 데이터로 밖에서(12-09). **집 와이파이 경로도 됨**: 12-20 19:14 앱(okhttp)이 집 랜 주소로 붙어 켜기 → 7번째 보낸 뒤 PC 응답.
 - **남은 것(급하지 않음)**: 빠른 설정 타일·홈 위젯·아이콘 길게 누르기 실기기 확인(사용자 답 기다림), 릴리스 서명 키(서명이 바뀌면 앱을 지우고 다시 깔고 설정도 다시 가져와야 함 — 사용자에게 먼저 말하기), 절전→WoL 시험(사용자가 할 때만), 폰 다운로드 폴더 `sunshine-setup.json` 은 12-20 에 보니 없음(다른 폴더·휴지통은 안 봄).
-- 지금 돌고 있는 판: relay **0.2.1**(파이, 12-23 배포·확인, 이전 것은 `/usr/local/bin/sunshine-relay.prev`), agent **0.1.0**(PC — 0.1.1 은 `dist/` 에 빌드됨, 관리자 설치 남음), 앱 **0.1.1**(갤럭시 — 0.1.2 는 빌드됨, 무선 adb 연결되면 `install -r`).
+- 지금 돌고 있는 판: relay **0.2.1**(파이, 12-23 배포·확인, 이전 것은 `/usr/local/bin/sunshine-relay.prev`), agent **0.1.1**(PC, 12-23 설치·확인), 앱 **0.1.1**(갤럭시 — 0.1.2 는 빌드됨, 무선 adb 연결되면 `install -r`).
 - setup 파일: `python -I tools/make-setup.py --secrets E:/claude/sunshine_secrets --lan <파이 LAN IP> --vpn <파이 wg IP>` → `sunshine_secrets/sunshine-setup.json` (리포 안·비밀 폴더 밖에는 안 씀, 값은 출력 안 함). 12-16 지금 쓰는 파일과 8칸 모두 같은 것 확인.
 - 디자인 캔버스: https://claude.ai/artifact/TSxQvGg3GtUcBgMtt3zFTX (B 채택).
 - **앱 아이콘(0.1.1, 12-20)**: 일출 "A2 붉은 새벽" — 사용자가 고름. 하늘=`ic_launcher_bg`, 해·바다=`ic_launcher_fg`(한 층이라 수평선이 안 어긋남), 테마 아이콘=`ic_launcher_mono`. 갤럭시 앱 정보 화면에서 확인. 후보 캔버스: https://claude.ai/artifact/XkpzSZrB6C5P1aCwGULDw9
@@ -32,7 +32,7 @@
   - 클라이언트 인증서 CA `/etc/sunshine/ca/` (ca.key 는 파이에만)
   - nginx `/etc/nginx/sites-available/sunshine.h4ru.xyz` (와일드카드 인증서 + `ssl_verify_client on`)
 - DNS: `sunshine.h4ru.xyz` A → 집 IP, Cloudflare 프록시 **끔**(회색). 켜면 클라이언트 인증서가 nginx 까지 안 옴.
-- PC 에이전트 0.1.0 — `C:\Program Files\Sunshine\sunshine-agent.exe`, 설정·로그 `C:\ProgramData\Sunshine\` (SYSTEM·Administrators 만), 예약 작업 "Sunshine Agent"(부팅 시 SYSTEM), 방화벽 "Sunshine Agent"(TCP 8766, 파이 IP 만)
+- PC 에이전트 0.1.1 — `C:\Program Files\Sunshine\sunshine-agent.exe`, 설정·로그 `C:\ProgramData\Sunshine\` (SYSTEM·Administrators 만), 예약 작업 "Sunshine Agent"(부팅 시 SYSTEM), 방화벽 "Sunshine Agent"(TCP 8766, 파이 IP 만)
 - 시험: 인증서 없음 400, 인증서만 401, 둘 다 200. status `on`, 예약 120분 → status 에 남은 시간 → 취소 → 윈도우에 남은 종료 없음 확인.
 
 **비밀값(리포 밖)**: `E:\claude\sunshine_secrets\` — `phone.p12`(+ `.password`), `tokens.env`(API·에이전트 토큰).
