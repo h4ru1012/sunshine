@@ -16,15 +16,23 @@ const (
 	agentTok = "agent-0123456789abcdef0123456789abcd"
 )
 
-func newTestRelay(agentURL string) *relay {
-	return &relay{
-		cfg: config{APIToken: apiTok, AgentURL: agentURL, AgentToken: agentTok,
-			PCMAC: "02-00-5E-10-00-01", Broadcasts: []string{"127.0.0.1:9"}},
-		client: &http.Client{Timeout: time.Second},
-		fails:  map[string][]time.Time{},
+// testRelay is a relay with one PC; device fields and handlers can be used directly.
+type testRelay struct {
+	*device
+	srv *relay
+}
 
-		wakeEvery: 20 * time.Millisecond,
-	}
+func (t testRelay) auth(h http.HandlerFunc) http.HandlerFunc { return t.srv.auth(h) }
+
+func newTestRelay(agentURL string) testRelay {
+	r := newRelay(config{APIToken: apiTok, Devices: []deviceConfig{testDevice("pc", "pc", agentURL)}})
+	r.devices[0].wakeEvery = 20 * time.Millisecond
+	return testRelay{r.devices[0], r}
+}
+
+func testDevice(id, typ, agentURL string) deviceConfig {
+	return deviceConfig{ID: id, Name: id, Type: typ, MAC: "02-00-5E-10-00-01",
+		AgentURL: agentURL, AgentToken: agentTok, Broadcasts: []string{"127.0.0.1:9"}}
 }
 
 func call(h http.HandlerFunc, method, body, token, ip string) *httptest.ResponseRecorder {
@@ -93,7 +101,7 @@ func TestStatusAndWake(t *testing.T) {
 		t.Fatalf("want stopping after shutdown, got %s", s)
 	}
 	r.mu.Lock()
-	r.lastPower, r.lastWake = time.Now().Add(-2*stopGrace), time.Time{}
+	r.lastPower, r.lastWake = time.Now().Add(-2*r.grace().stop), time.Time{}
 	r.mu.Unlock()
 	if s := state(t, call(r.auth(r.status), "GET", "", apiTok, "a")); s != "off" {
 		t.Fatalf("want off later, got %s", s)
@@ -139,7 +147,7 @@ func (f *fakePC) server(t *testing.T) string {
 	return s.URL
 }
 
-func (r *relay) looping() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.wakeLoop }
+func (r *device) looping() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.wakeLoop }
 
 func TestWakeWhileStillShuttingDown(t *testing.T) {
 	pc := &fakePC{}
@@ -214,8 +222,94 @@ func TestCancelClearsStopping(t *testing.T) {
 	pc.uptime.Store(3600)
 	r := newTestRelay(pc.server(t))
 	call(r.power, "POST", `{"action":"shutdown"}`, "", "a")
-	call(r.forward("DELETE", "/schedule"), "DELETE", "", "", "a")
+	call(r.schedule, "DELETE", "", "", "a")
 	if s := state(t, call(r.status, "GET", "", "", "a")); s != "on" {
 		t.Fatalf("want on after cancel, got %s", s)
+	}
+}
+
+func do(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+apiTok)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+func TestDevicesAreSeparate(t *testing.T) {
+	pc, nas := &fakePC{}, &fakePC{}
+	pc.code.Store(200)
+	nas.code.Store(200)
+	pc.uptime.Store(3600)
+	nas.uptime.Store(3600)
+	r := newRelay(config{APIToken: apiTok, Devices: []deviceConfig{
+		testDevice("pc", "pc", pc.server(t)), testDevice("nas", "nas", nas.server(t))}})
+	h := r.handler()
+
+	if w := do(h, "POST", "/api/devices/nas/power", `{"action":"sleep"}`); w.Code != 400 {
+		t.Fatalf("a NAS can't sleep: %d", w.Code)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if w := do(h, "POST", "/api/devices/nas/power", `{"action":"shutdown"}`); w.Code != 200 {
+		t.Fatalf("nas shutdown: %d %s", w.Code, w.Body)
+	}
+	time.Sleep(2 * time.Millisecond)
+	var out struct {
+		Devices []struct {
+			ID, Name, Type string
+			Actions        []string
+			Status         struct{ State string }
+		}
+	}
+	if err := json.Unmarshal(do(h, "GET", "/api/devices", "").Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Devices) != 2 || out.Devices[0].Status.State != "on" || out.Devices[1].Status.State != "stopping" {
+		t.Fatalf("only the NAS should be stopping: %+v", out)
+	}
+	if len(out.Devices[1].Actions) != 2 {
+		t.Fatalf("nas actions: %v", out.Devices[1].Actions)
+	}
+	// Old apps know no devices: they get the first one.
+	if s := state(t, do(h, "GET", "/api/status", "")); s != "on" {
+		t.Fatalf("old path: %s", s)
+	}
+	if w := do(h, "POST", "/api/devices/tv/wake", ""); w.Code != 404 {
+		t.Fatalf("unknown device: %d", w.Code)
+	}
+	req := httptest.NewRequest("GET", "/api/devices", nil)
+	w := httptest.NewRecorder()
+	if h.ServeHTTP(w, req); w.Code != 401 {
+		t.Fatalf("no token: %d", w.Code)
+	}
+}
+
+func TestCheckDevices(t *testing.T) {
+	ok := testDevice("nas", "", "http://192.0.2.20:8766/")
+	ok.MAC, ok.Broadcasts, ok.Name = "02-00-5E-10-00-01, 02:00:5E:10:00:02", nil, ""
+	got, err := checkDevices([]deviceConfig{ok}, []string{"192.0.2.255"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := got[0]
+	if d.Type != "pc" || d.Name != "nas" || len(d.macs()) != 2 || d.Broadcasts[0] != "192.0.2.255" || d.AgentURL != "http://192.0.2.20:8766" {
+		t.Fatalf("defaults: %+v", d)
+	}
+	for name, change := range map[string]func(*deviceConfig){
+		"id":    func(c *deviceConfig) { c.ID = "내 나스" },
+		"type":  func(c *deviceConfig) { c.Type = "tv" },
+		"mac":   func(c *deviceConfig) { c.MAC = "nope" },
+		"nomac": func(c *deviceConfig) { c.MAC = "" },
+		"url":   func(c *deviceConfig) { c.AgentURL = "192.0.2.20:8766" },
+		"token": func(c *deviceConfig) { c.AgentToken = "short" },
+	} {
+		c := ok
+		change(&c)
+		if _, err := checkDevices([]deviceConfig{c}, nil); err == nil {
+			t.Errorf("%s: should be refused", name)
+		}
+	}
+	if _, err := checkDevices([]deviceConfig{ok, ok}, nil); err == nil {
+		t.Error("same id twice should be refused")
 	}
 }

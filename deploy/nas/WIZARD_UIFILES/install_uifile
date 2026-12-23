@@ -1,0 +1,49 @@
+[
+  {
+    "step_title": "Sunshine relay",
+    "items": [
+      {
+        "type": "textfield",
+        "desc": "LAN address of the Raspberry Pi running sunshine-relay",
+        "subitems": [
+          {
+            "key": "wizard_relay_ip",
+            "desc": "Address",
+            "validator": {
+              "allowBlank": false,
+              "regex": {
+                "expression": "/^[0-9]{1,3}([.][0-9]{1,3}){3}$/",
+                "errorText": "Not an IPv4 address"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "desc": "Agent token printed by add-device.sh",
+        "subitems": [
+          {
+            "key": "wizard_token",
+            "desc": "Token",
+            "validator": {
+              "allowBlank": false,
+              "regex": {
+                "expression": "/^[0-9a-f]{64}$/",
+                "errorText": "The token is 64 characters of 0-9 and a-f"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "step_title": "One more step after installing",
+    "items": [
+      {
+        "desc": "DSM does not let packages power the NAS off by themselves. After installing, open Control Panel > Task Scheduler, create a user-defined script for user root and run it once:<br><br><b>sh /var/packages/sunshine-agent/target/allow-power.sh</b>"
+      }
+    ]
+  }
+]

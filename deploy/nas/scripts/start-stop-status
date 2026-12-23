@@ -1,0 +1,40 @@
+#!/bin/sh
+PKG=/var/packages/sunshine-agent
+BIN="$PKG/target/sunshine-agent"
+VAR="$PKG/var"
+PIDFILE="$VAR/agent.pid"
+LOG="$VAR/agent.log"
+
+running() {
+    [ -s "$PIDFILE" ] && PID="$(cat "$PIDFILE")" && kill -0 "$PID" 2>/dev/null &&
+        tr '\0' ' ' < "/proc/$PID/cmdline" 2>/dev/null | grep -q sunshine-agent
+}
+
+case "$1" in
+start)
+    running && exit 0
+    # Keep one old log so it can't grow forever.
+    [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 1000000 ] && mv -f "$LOG" "$LOG.old"
+    "$BIN" -config "$VAR/agent.json" -log "$LOG" >/dev/null 2>&1 </dev/null &
+    echo $! > "$PIDFILE"
+    sleep 1
+    running
+    ;;
+stop)
+    if running; then
+        kill "$PID"
+        for _ in 1 2 3 4 5; do running || break; sleep 1; done
+        running && kill -9 "$PID"
+    fi
+    rm -f "$PIDFILE"
+    exit 0
+    ;;
+status)
+    running && exit 0
+    [ -f "$PIDFILE" ] && exit 1
+    exit 3
+    ;;
+log)
+    echo "$LOG"
+    ;;
+esac

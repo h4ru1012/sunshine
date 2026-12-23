@@ -1,8 +1,9 @@
-// sunshine-relay runs on an always-on box in the same LAN as the PC (a Raspberry Pi here).
-// It sends Wake-on-LAN packets and forwards power commands to sunshine-agent on the PC.
+// sunshine-relay runs on an always-on box in the same LAN as the devices (a Raspberry Pi here).
+// It sends Wake-on-LAN packets and forwards power commands to sunshine-agent on each PC or NAS.
 // It is meant to sit behind nginx (TLS + client certificate) and listens on localhost only.
 //
-// Settings come from environment variables (see deploy/pi/relay.env.example).
+// Settings and the first PC come from environment variables (see deploy/pi/relay.env.example),
+// more devices from devices.json (see devices.go).
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,33 +29,35 @@ import (
 var version = "dev"
 
 type config struct {
-	Listen     string
-	APIToken   string
-	AgentURL   string
-	AgentToken string
-	PCMAC      string
-	Broadcasts []string
-	Iface      string // LAN interface for raw Ethernet WoL frames
+	Listen   string
+	APIToken string
+	Iface    string // LAN interface for raw Ethernet WoL frames
+	Devices  []deviceConfig
 }
 
 func loadConfig() (config, error) {
 	c := config{
-		Listen:     env("SUNSHINE_LISTEN", "127.0.0.1:8765"),
-		APIToken:   os.Getenv("SUNSHINE_API_TOKEN"),
-		AgentURL:   strings.TrimRight(os.Getenv("SUNSHINE_AGENT_URL"), "/"),
+		Listen:   env("SUNSHINE_LISTEN", "127.0.0.1:8765"),
+		APIToken: os.Getenv("SUNSHINE_API_TOKEN"),
+		Iface:    env("SUNSHINE_IFACE", "eth0"),
+	}
+	first := deviceConfig{
+		ID:         "pc",
+		Name:       env("SUNSHINE_PC_NAME", "PC"),
+		Type:       "pc",
+		MAC:        os.Getenv("SUNSHINE_PC_MAC"),
+		AgentURL:   os.Getenv("SUNSHINE_AGENT_URL"),
 		AgentToken: os.Getenv("SUNSHINE_AGENT_TOKEN"),
-		PCMAC:      os.Getenv("SUNSHINE_PC_MAC"),
-		Iface:      env("SUNSHINE_IFACE", "eth0"),
 	}
 	for _, b := range strings.Split(env("SUNSHINE_BROADCAST", "255.255.255.255"), ",") {
 		if b = strings.TrimSpace(b); b != "" {
-			c.Broadcasts = append(c.Broadcasts, b)
+			first.Broadcasts = append(first.Broadcasts, b)
 		}
 	}
 	var missing []string
 	for k, v := range map[string]string{
-		"SUNSHINE_API_TOKEN": c.APIToken, "SUNSHINE_AGENT_URL": c.AgentURL,
-		"SUNSHINE_AGENT_TOKEN": c.AgentToken, "SUNSHINE_PC_MAC": c.PCMAC,
+		"SUNSHINE_API_TOKEN": c.APIToken, "SUNSHINE_AGENT_URL": first.AgentURL,
+		"SUNSHINE_AGENT_TOKEN": first.AgentToken, "SUNSHINE_PC_MAC": first.MAC,
 	} {
 		if v == "" {
 			missing = append(missing, k)
@@ -62,13 +66,15 @@ func loadConfig() (config, error) {
 	if len(missing) > 0 {
 		return c, fmt.Errorf("missing settings: %s", strings.Join(missing, ", "))
 	}
-	if len(c.APIToken) < 32 || len(c.AgentToken) < 32 {
-		return c, errors.New("tokens must be at least 32 characters")
+	if len(c.APIToken) < 32 {
+		return c, errors.New("SUNSHINE_API_TOKEN must be at least 32 characters")
 	}
-	if _, err := wol.MagicPacket(c.PCMAC); err != nil {
+	more, err := readDevices(os.Getenv("SUNSHINE_DEVICES"))
+	if err != nil {
 		return c, err
 	}
-	return c, nil
+	c.Devices, err = checkDevices(append([]deviceConfig{first}, more...), first.Broadcasts)
+	return c, err
 }
 
 func env(k, def string) string {
@@ -81,7 +87,17 @@ func env(k, def string) string {
 // ---- state ----
 
 type relay struct {
-	cfg    config
+	cfg     config
+	devices []*device
+
+	mu    sync.Mutex
+	fails map[string][]time.Time
+}
+
+// device is one PC or NAS and what we remember about it.
+type device struct {
+	cfg    deviceConfig
+	iface  string
 	client *http.Client
 
 	mu              sync.Mutex
@@ -89,7 +105,6 @@ type relay struct {
 	lastPower       time.Time // last shutdown/restart/sleep we forwarded
 	lastPowerAction string
 	lastDown        time.Time // last time the agent did not answer
-	fails           map[string][]time.Time
 	wakeUntil       time.Time // keep re-sending wake packets until then (or until the agent answers)
 	wakeLoop        bool
 	rawWarned       bool
@@ -97,13 +112,34 @@ type relay struct {
 }
 
 const (
-	wakeGrace  = 3 * time.Minute // "waking" this long after a wake packet if the agent isn't up yet
-	powerGrace = 2 * time.Minute // "stopping" this long after a power command while the agent still answers
-	stopGrace  = time.Minute     // after shutdown/sleep, Windows keeps going down after the agent stops answering
 	wakeEvery  = 5 * time.Second // a PC that is still shutting down ignores magic packets, so keep sending
 	failWindow = 15 * time.Minute
 	failLimit  = 10
 )
+
+// graces are how long a state is assumed while the agent can't tell.
+type graces struct {
+	wake  time.Duration // "waking" this long after a wake packet if the agent isn't up yet
+	power time.Duration // "stopping" this long after a power command while the agent still answers
+	stop  time.Duration // after shutdown/sleep, the machine keeps going down after the agent stops answering
+}
+
+var gracesOf = map[string]graces{
+	"pc":  {wake: 3 * time.Minute, power: 2 * time.Minute, stop: time.Minute},
+	"nas": {wake: 10 * time.Minute, power: 5 * time.Minute, stop: 3 * time.Minute}, // stops services and disks first
+}
+
+func (d *device) grace() graces { return gracesOf[d.cfg.Type] }
+
+func newRelay(cfg config) *relay {
+	r := &relay{cfg: cfg, fails: map[string][]time.Time{}}
+	for _, c := range cfg.Devices {
+		r.devices = append(r.devices, &device{
+			cfg: c, iface: cfg.Iface, client: &http.Client{Timeout: 4 * time.Second}, wakeEvery: wakeEvery,
+		})
+	}
+	return r
+}
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "-version" {
@@ -114,33 +150,69 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	r := &relay{
-		cfg:    cfg,
-		client: &http.Client{Timeout: 4 * time.Second},
-		fails:  map[string][]time.Time{},
-
-		wakeEvery: wakeEvery,
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, map[string]any{"ok": true, "version": version})
-	})
-	mux.HandleFunc("GET /api/status", r.auth(r.status))
-	mux.HandleFunc("POST /api/wake", r.auth(r.wake))
-	mux.HandleFunc("POST /api/power", r.auth(r.power))
-	mux.HandleFunc("POST /api/schedule", r.auth(r.forward("POST", "/schedule")))
-	mux.HandleFunc("DELETE /api/schedule", r.auth(r.forward("DELETE", "/schedule")))
-
+	r := newRelay(cfg)
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           mux,
+		Handler:           r.handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}
-	log.Printf("sunshine-relay %s listening on %s, agent %s", version, cfg.Listen, cfg.AgentURL)
+	log.Printf("sunshine-relay %s listening on %s", version, cfg.Listen)
+	for _, d := range cfg.Devices {
+		log.Printf("device %s (%s): agent %s", d.ID, d.Type, d.AgentURL)
+	}
 	log.Fatal(srv.ListenAndServe())
+}
+
+func (r *relay) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"ok": true, "version": version})
+	})
+	mux.HandleFunc("GET /api/devices", r.auth(r.list))
+	// The paths without a device are for apps older than 0.2.0 and mean the first device.
+	for _, base := range []string{"/api", "/api/devices/{id}"} {
+		mux.HandleFunc("GET "+base+"/status", r.auth(r.on((*device).status)))
+		mux.HandleFunc("POST "+base+"/wake", r.auth(r.on((*device).wake)))
+		mux.HandleFunc("POST "+base+"/power", r.auth(r.on((*device).power)))
+		mux.HandleFunc("POST "+base+"/schedule", r.auth(r.on((*device).schedule)))
+		mux.HandleFunc("DELETE "+base+"/schedule", r.auth(r.on((*device).schedule)))
+	}
+	return mux
+}
+
+// on runs a device handler for the device named in the path, or the first one.
+func (r *relay) on(h func(*device, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		id := req.PathValue("id")
+		for _, d := range r.devices {
+			if id == "" || d.cfg.ID == id {
+				h(d, w, req)
+				return
+			}
+		}
+		writeJSON(w, 404, map[string]any{"ok": false, "code": "no_device", "error": "no such device"})
+	}
+}
+
+// list answers with every device and its current state, asked at the same time.
+func (r *relay) list(w http.ResponseWriter, req *http.Request) {
+	out := make([]map[string]any, len(r.devices))
+	var wg sync.WaitGroup
+	for i, d := range r.devices {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out[i] = map[string]any{
+				"id": d.cfg.ID, "name": d.cfg.Name, "type": d.cfg.Type,
+				"actions": actionsOf[d.cfg.Type], "status": d.state(req.Context()),
+			}
+		}()
+	}
+	wg.Wait()
+	writeJSON(w, 200, map[string]any{"devices": out})
 }
 
 // ---- auth ----
@@ -191,16 +263,16 @@ func (r *relay) auth(next http.HandlerFunc) http.HandlerFunc {
 
 // ---- agent calls ----
 
-func (r *relay) callAgent(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, r.cfg.AgentURL+path, bytes.NewReader(body))
+func (d *device) callAgent(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, d.cfg.AgentURL+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+r.cfg.AgentToken)
+	req.Header.Set("Authorization", "Bearer "+d.cfg.AgentToken)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := r.client.Do(req)
+	resp, err := d.client.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -211,8 +283,8 @@ func (r *relay) callAgent(ctx context.Context, method, path string, body []byte)
 
 // probeAgent asks the agent for its status and remembers when it did not answer.
 // authErr means the PC is on but refused our token or address.
-func (r *relay) probeAgent(ctx context.Context) (agent map[string]any, up, authErr bool) {
-	code, body, err := r.callAgent(ctx, "GET", "/status", nil)
+func (d *device) probeAgent(ctx context.Context) (agent map[string]any, up, authErr bool) {
+	code, body, err := d.callAgent(ctx, "GET", "/status", nil)
 	switch {
 	case err == nil && code == 200:
 		_ = json.Unmarshal(body, &agent)
@@ -223,34 +295,38 @@ func (r *relay) probeAgent(ctx context.Context) (agent map[string]any, up, authE
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return nil, false, false // the phone hung up; says nothing about the PC
 	}
-	r.mu.Lock()
-	r.lastDown = time.Now()
-	r.mu.Unlock()
+	d.mu.Lock()
+	d.lastDown = time.Now()
+	d.mu.Unlock()
 	return nil, false, false
 }
 
 // goingDown: a power command went out a moment ago and this is still the same boot,
-// so an answering agent does not mean the PC is staying on. Callers hold r.mu.
-func (r *relay) goingDown(agent map[string]any, now time.Time) bool {
-	if r.lastPower.IsZero() || now.Sub(r.lastPower) >= powerGrace || r.lastDown.After(r.lastPower) {
+// so an answering agent does not mean the PC is staying on. Callers hold d.mu.
+func (d *device) goingDown(agent map[string]any, now time.Time) bool {
+	if d.lastPower.IsZero() || now.Sub(d.lastPower) >= d.grace().power || d.lastDown.After(d.lastPower) {
 		return false
 	}
 	up, ok := agent["uptime_seconds"].(float64)
-	return ok && now.Add(-time.Duration(up)*time.Second).Before(r.lastPower)
+	return ok && now.Add(-time.Duration(up)*time.Second).Before(d.lastPower)
 }
 
 // ---- handlers ----
 
-func (r *relay) status(w http.ResponseWriter, req *http.Request) {
-	ctx, cancel := context.WithTimeout(req.Context(), 2500*time.Millisecond)
+func (d *device) status(w http.ResponseWriter, req *http.Request) {
+	writeJSON(w, 200, d.state(req.Context()))
+}
+
+func (d *device) state(parent context.Context) map[string]any {
+	ctx, cancel := context.WithTimeout(parent, 2500*time.Millisecond)
 	defer cancel()
-	agent, up, authErr := r.probeAgent(ctx)
+	agent, up, authErr := d.probeAgent(ctx)
 
 	now := time.Now()
-	r.mu.Lock()
-	lastWake, lastPower, lastAction := r.lastWake, r.lastPower, r.lastPowerAction
-	goingDown := r.goingDown(agent, now)
-	r.mu.Unlock()
+	d.mu.Lock()
+	lastWake, lastPower, lastAction := d.lastWake, d.lastPower, d.lastPowerAction
+	goingDown := d.goingDown(agent, now)
+	d.mu.Unlock()
 
 	out := map[string]any{"checked_at": now.UTC().Format(time.RFC3339)}
 	powerRecent := !lastPower.IsZero() && lastPower.After(lastWake)
@@ -270,11 +346,11 @@ func (r *relay) status(w http.ResponseWriter, req *http.Request) {
 	} else {
 		out["state"] = "off"
 		switch {
-		case !lastWake.IsZero() && now.Sub(lastWake) < wakeGrace && lastWake.After(lastPower):
+		case !lastWake.IsZero() && now.Sub(lastWake) < d.grace().wake && lastWake.After(lastPower):
 			out["state"] = "waking"
-		case powerRecent && lastAction == "restart" && now.Sub(lastPower) < wakeGrace:
+		case powerRecent && lastAction == "restart" && now.Sub(lastPower) < d.grace().wake:
 			out["state"] = "waking"
-		case powerRecent && now.Sub(lastPower) < stopGrace:
+		case powerRecent && now.Sub(lastPower) < d.grace().stop:
 			out["state"] = "stopping"
 			out["stopping_action"] = lastAction
 		}
@@ -282,20 +358,23 @@ func (r *relay) status(w http.ResponseWriter, req *http.Request) {
 	if !lastWake.IsZero() {
 		out["last_wake"] = lastWake.UTC().Format(time.RFC3339)
 	}
-	writeJSON(w, 200, out)
+	return out
 }
 
 // sendWake sends the magic packet both as UDP broadcast and as a raw Ethernet frame.
-func (r *relay) sendWake() error {
-	udpErr := wol.Send(r.cfg.PCMAC, r.cfg.Broadcasts)
-	rawErr := wol.SendRaw(r.cfg.PCMAC, r.cfg.Iface)
+func (d *device) sendWake() error {
+	var udpErr, rawErr error
+	for _, mac := range d.cfg.macs() {
+		udpErr = errors.Join(udpErr, wol.Send(mac, d.cfg.Broadcasts))
+		rawErr = errors.Join(rawErr, wol.SendRaw(mac, d.iface))
+	}
 	if rawErr != nil {
-		r.mu.Lock()
-		if !r.rawWarned {
+		d.mu.Lock()
+		if !d.rawWarned {
 			log.Printf("raw WoL frame not sent: %v", rawErr)
-			r.rawWarned = true
+			d.rawWarned = true
 		}
-		r.mu.Unlock()
+		d.mu.Unlock()
 	}
 	if udpErr != nil && rawErr != nil {
 		return udpErr
@@ -304,68 +383,72 @@ func (r *relay) sendWake() error {
 }
 
 // awake reports whether the PC is up and staying up.
-func (r *relay) awake() bool {
+func (d *device) awake() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	agent, up, _ := r.probeAgent(ctx)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return up && !r.goingDown(agent, time.Now())
+	agent, up, _ := d.probeAgent(ctx)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return up && !d.goingDown(agent, time.Now())
 }
 
 // keepWaking re-sends the wake packet every wakeEvery until wakeUntil or the PC is up.
 // An agent that is still answering while Windows shuts down does not count.
-func (r *relay) keepWaking() {
+func (d *device) keepWaking() {
 	n := 1
 	for {
-		time.Sleep(r.wakeEvery)
-		r.mu.Lock()
-		done := time.Now().After(r.wakeUntil)
+		time.Sleep(d.wakeEvery)
+		d.mu.Lock()
+		done := time.Now().After(d.wakeUntil)
 		if done {
-			r.wakeLoop = false
+			d.wakeLoop = false
 		}
-		r.mu.Unlock()
+		d.mu.Unlock()
 		if done {
-			log.Printf("wake: stopped after %d sends", n)
+			log.Printf("%s: wake stopped after %d sends", d.cfg.ID, n)
 			return
 		}
-		if r.awake() {
-			r.mu.Lock()
-			r.wakeLoop = false
-			r.mu.Unlock()
-			log.Printf("wake: PC answered after %d sends", n)
+		if d.awake() {
+			d.mu.Lock()
+			d.wakeLoop = false
+			d.mu.Unlock()
+			log.Printf("%s: answered after %d wake sends", d.cfg.ID, n)
 			return
 		}
-		if err := r.sendWake(); err != nil {
-			log.Printf("wake resend failed: %v", err)
+		if err := d.sendWake(); err != nil {
+			log.Printf("%s: wake resend failed: %v", d.cfg.ID, err)
 		}
 		n++
 	}
 }
 
-func (r *relay) wake(w http.ResponseWriter, req *http.Request) {
-	if err := r.sendWake(); err != nil {
-		log.Printf("wake failed: %v", err)
+func (d *device) wake(w http.ResponseWriter, req *http.Request) {
+	if err := d.sendWake(); err != nil {
+		log.Printf("%s: wake failed: %v", d.cfg.ID, err)
 		writeErr(w, 500, "could not send wake packet")
 		return
 	}
 	now := time.Now()
-	r.mu.Lock()
-	r.lastWake = now
-	r.wakeUntil = now.Add(wakeGrace)
-	start := !r.wakeLoop
-	r.wakeLoop = true
-	r.mu.Unlock()
+	d.mu.Lock()
+	d.lastWake = now
+	d.wakeUntil = now.Add(d.grace().wake)
+	start := !d.wakeLoop
+	d.wakeLoop = true
+	d.mu.Unlock()
 	if start {
-		go r.keepWaking()
+		go d.keepWaking()
 	}
-	log.Printf("wake sent by %s", clientIP(req))
+	log.Printf("%s: wake sent by %s", d.cfg.ID, clientIP(req))
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-var powerActions = map[string]bool{"shutdown": true, "restart": true, "sleep": true}
+// actionsOf lists what a kind of device can do. DSM has no suspend.
+var actionsOf = map[string][]string{
+	"pc":  {"shutdown", "restart", "sleep"},
+	"nas": {"shutdown", "restart"},
+}
 
-func (r *relay) power(w http.ResponseWriter, req *http.Request) {
+func (d *device) power(w http.ResponseWriter, req *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(req.Body, 4<<10))
 	if err != nil {
 		writeErr(w, 400, "bad body")
@@ -374,11 +457,11 @@ func (r *relay) power(w http.ResponseWriter, req *http.Request) {
 	var in struct {
 		Action string `json:"action"`
 	}
-	if json.Unmarshal(body, &in) != nil || !powerActions[in.Action] {
-		writeErr(w, 400, "action must be shutdown, restart or sleep")
+	if json.Unmarshal(body, &in) != nil || !slices.Contains(actionsOf[d.cfg.Type], in.Action) {
+		writeErr(w, 400, "action must be one of "+strings.Join(actionsOf[d.cfg.Type], ", "))
 		return
 	}
-	code, out, err := r.callAgent(req.Context(), "POST", "/power", body)
+	code, out, err := d.callAgent(req.Context(), "POST", "/power", body)
 	if err != nil {
 		writeErr(w, 502, "PC is not answering")
 		return
@@ -387,44 +470,43 @@ func (r *relay) power(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if code == 200 {
-		r.mu.Lock()
-		r.wakeUntil = time.Time{} // do not wake it again unless asked after this
-		r.lastPower = time.Now()
-		r.lastPowerAction = in.Action
-		r.mu.Unlock()
-		log.Printf("power %s by %s", in.Action, clientIP(req))
+		d.mu.Lock()
+		d.wakeUntil = time.Time{} // do not wake it again unless asked after this
+		d.lastPower = time.Now()
+		d.lastPowerAction = in.Action
+		d.mu.Unlock()
+		log.Printf("%s: power %s by %s", d.cfg.ID, in.Action, clientIP(req))
 	}
 	writeRaw(w, code, out)
 }
 
-func (r *relay) forward(method, path string) http.HandlerFunc {
-	return func(w http.ResponseWriter, req *http.Request) {
-		var body []byte
-		if method != "DELETE" {
-			b, err := io.ReadAll(io.LimitReader(req.Body, 4<<10))
-			if err != nil {
-				writeErr(w, 400, "bad body")
-				return
-			}
-			body = b
-		}
-		code, out, err := r.callAgent(req.Context(), method, path, body)
+// schedule passes a schedule (POST) or its cancellation (DELETE) on to the agent.
+func (d *device) schedule(w http.ResponseWriter, req *http.Request) {
+	var body []byte
+	if req.Method != "DELETE" {
+		b, err := io.ReadAll(io.LimitReader(req.Body, 4<<10))
 		if err != nil {
-			writeErr(w, 502, "PC is not answering")
+			writeErr(w, 400, "bad body")
 			return
 		}
-		if agentRefused(w, code) {
-			return
-		}
-		if method == "DELETE" && code == 200 {
-			// This also aborts a shutdown that was still counting down.
-			r.mu.Lock()
-			r.lastPower = time.Time{}
-			r.mu.Unlock()
-		}
-		log.Printf("%s %s by %s -> %d", method, path, clientIP(req), code)
-		writeRaw(w, code, out)
+		body = b
 	}
+	code, out, err := d.callAgent(req.Context(), req.Method, "/schedule", body)
+	if err != nil {
+		writeErr(w, 502, "PC is not answering")
+		return
+	}
+	if agentRefused(w, code) {
+		return
+	}
+	if req.Method == "DELETE" && code == 200 {
+		// This also aborts a shutdown that was still counting down.
+		d.mu.Lock()
+		d.lastPower = time.Time{}
+		d.mu.Unlock()
+	}
+	log.Printf("%s: %s schedule by %s -> %d", d.cfg.ID, req.Method, clientIP(req), code)
+	writeRaw(w, code, out)
 }
 
 // agentRefused answers for an agent that rejected the relay itself, so the phone does not

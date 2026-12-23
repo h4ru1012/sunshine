@@ -1,0 +1,3 @@
+#!/bin/sh
+# The sudoers file belongs to root and stays; it only names a user that no longer exists.
+exit 0

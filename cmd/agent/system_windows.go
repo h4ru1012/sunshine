@@ -19,6 +19,8 @@ var (
 
 type osSystem struct{}
 
+func newSystem() system { return osSystem{} }
+
 func runShutdown(args ...string) error {
 	// Its messages come in the PC's code page, not UTF-8, so report only the exit code.
 	if err := exec.Command("shutdown.exe", args...).Run(); err != nil {

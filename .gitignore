@@ -10,3 +10,4 @@ agent.json
 *.crt
 *.csr
 *.srl
+devices.json

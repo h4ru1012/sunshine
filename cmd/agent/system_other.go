@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package main
 
@@ -7,10 +7,12 @@ import (
 	"time"
 )
 
-// The agent only does real work on Windows; this keeps the package building elsewhere.
+// The agent only does real work on Windows and Linux; this keeps the package building elsewhere.
 type osSystem struct{}
 
-var errUnsupported = errors.New("only supported on Windows")
+func newSystem() system { return osSystem{} }
+
+var errUnsupported = errors.New("not supported on this system")
 
 func (osSystem) Shutdown(time.Duration, bool) error { return errUnsupported }
 func (osSystem) Abort() error                       { return errUnsupported }

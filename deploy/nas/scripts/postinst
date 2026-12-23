@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs as the package user. On an upgrade the config in var/ is kept.
+VAR="/var/packages/$SYNOPKG_PKGNAME/var"
+CFG="$VAR/agent.json"
+[ -f "$CFG" ] && exit 0
+case "$wizard_relay_ip" in *[!0-9.]*|"") echo "relay address missing" >&2; exit 1 ;; esac
+case "$wizard_token" in *[!0-9a-f]*|"") echo "token missing" >&2; exit 1 ;; esac
+umask 077
+cat > "$CFG" <<JSON
+{"listen": ":8766", "token": "$wizard_token", "allow": ["127.0.0.1", "$wizard_relay_ip"]}
+JSON

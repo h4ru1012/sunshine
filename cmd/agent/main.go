@@ -1,7 +1,8 @@
-// sunshine-agent runs on the Windows PC and carries out power commands sent by sunshine-relay.
+// sunshine-agent runs on the Windows PC (or a Synology NAS) and carries out power commands sent by sunshine-relay.
 // It only accepts requests from the addresses listed in its config and with the right token.
 //
-// Config: C:\ProgramData\Sunshine\agent.json (written by deploy/pc/install-agent.ps1), or -config <path>.
+// Config: C:\ProgramData\Sunshine\agent.json (written by deploy/pc/install-agent.ps1), or -config <path>
+// (the NAS package in deploy/nas).
 package main
 
 import (
@@ -54,6 +55,14 @@ type system interface {
 	Uptime() time.Duration
 }
 
+// resumer is a system whose countdown lives in this process and is lost when the agent restarts.
+type resumer interface {
+	Resume(delay time.Duration, restart bool) error
+}
+
+// noter is a system with extra fields for /status.
+type noter interface{ Notes() map[string]any }
+
 func main() {
 	defPath := filepath.Join(os.Getenv("ProgramData"), "Sunshine", "agent.json")
 	cfgPath := flag.String("config", defPath, "config file")
@@ -76,7 +85,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	a := newAgent(cfg, osSystem{})
+	a := newAgent(cfg, newSystem())
 	a.state = filepath.Join(filepath.Dir(*cfgPath), "schedule.json")
 	a.restoreSchedule()
 	srv := &http.Server{
@@ -182,6 +191,13 @@ func (a *agent) restoreSchedule() {
 		a.setSched(nil)
 		return
 	}
+	if r, ok := a.sys.(resumer); ok {
+		if err := r.Resume(time.Until(s.At), s.Action == "restart"); err != nil {
+			log.Printf("schedule lost: %v", err)
+			a.setSched(nil)
+			return
+		}
+	}
 	a.mu.Lock()
 	a.sched = &s
 	a.mu.Unlock()
@@ -222,6 +238,11 @@ func (a *agent) status(w http.ResponseWriter, _ *http.Request) {
 			"action":            s.Action,
 			"at":                s.At.UTC().Format(time.RFC3339),
 			"remaining_seconds": int64(time.Until(s.At).Seconds()),
+		}
+	}
+	if n, ok := a.sys.(noter); ok {
+		for k, v := range n.Notes() {
+			out[k] = v
 		}
 	}
 	writeJSON(w, 200, out)

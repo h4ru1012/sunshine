@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -147,5 +148,41 @@ func TestScheduleSurvivesAgentRestart(t *testing.T) {
 	c.restoreSchedule()
 	if c.currentSchedule() != nil {
 		t.Fatal("a schedule from before the reboot must be dropped")
+	}
+}
+
+// resumeSys counts down in the process, like the NAS.
+type resumeSys struct {
+	fakeSys
+	resumed time.Duration
+}
+
+func (s *resumeSys) Resume(d time.Duration, _ bool) error { s.resumed = d; return nil }
+
+func TestCountdownResumesAfterAgentRestart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "schedule.json")
+	now := time.Now()
+	b, _ := json.Marshal(schedule{Action: "shutdown", At: now.Add(10 * time.Minute), SetAt: now})
+	if err := os.WriteFile(file, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sys := &resumeSys{fakeSys: fakeSys{up: time.Hour}}
+	a := newAgent(config{Token: "x", Allow: []string{"127.0.0.1"}}, sys)
+	a.state = file
+	a.restoreSchedule()
+	if a.currentSchedule() == nil || sys.resumed < 9*time.Minute || sys.resumed > 10*time.Minute {
+		t.Fatalf("countdown not resumed: %v", sys.resumed)
+	}
+}
+
+func TestRaidBusy(t *testing.T) {
+	idle := "md2 : active raid5 sda3[0] sdb3[1]\n      7 blocks super 1.2 level 5, 64k chunk [3/3] [UUU]\nunused devices: <none>\n"
+	if raidBusy(idle) {
+		t.Error("idle array")
+	}
+	for _, w := range []string{"recovery = 12.6% (1/8) finish=127.5min", "resync =  0.1%", "check = 55.0%", "reshape = 3.2%"} {
+		if !raidBusy(idle + "      [=>....]  " + w) {
+			t.Errorf("busy: %s", w)
+		}
 	}
 }
