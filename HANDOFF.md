@@ -6,15 +6,15 @@
 
 - **다 됨, 실기기 확인**: 폰 앱(갤럭시 SM-S948N)으로 상태·예약/취소·재시작·끄기→켜기(WoL) — 모바일 데이터로 밖에서(12-09). **집 와이파이 경로도 됨**: 12-20 19:14 앱(okhttp)이 집 랜 주소로 붙어 켜기 → 7번째 보낸 뒤 PC 응답.
 - **남은 것(급하지 않음)**: 릴리스 서명 키(서명이 바뀌면 앱을 지우고 다시 깔고 설정도 다시 가져와야 함 — 사용자에게 먼저 말하기), 절전→WoL 시험(사용자가 할 때만), 폰 다운로드 폴더 `sunshine-setup.json` 은 12-20 에 보니 없음(다른 폴더·휴지통은 안 봄).
-- **여러 기기 + 나스(12-23, relay 0.3.0·agent·앱 0.2.0 코드 끝, 아직 배포 안 함)**
-  - relay: 첫 PC 는 `relay.env`, 나머지는 `/etc/sunshine/devices.json`(`deploy/pi/add-device.sh`). 옛 앱은 `/api/status` 같은 주소로 첫 PC 를 계속 씀. 새 앱은 옛 relay(404)면 기기 하나로 동작. 파이에는 **아직 0.2.1** (다음 판은 0.3.0 으로 빌드: 앱 주석이 "0.3.0 부터 기기 목록"이라고 함).
+- **여러 기기 + 나스(12-23, relay 0.3.0·agent·앱 0.2.0 relay 배포함, 나스 패키지·앱은 설치 대기)**
+  - relay: 첫 PC 는 `relay.env`, 나머지는 `/etc/sunshine/devices.json`(`deploy/pi/add-device.sh`). 옛 앱은 `/api/status` 같은 주소로 첫 PC 를 계속 씀. 새 앱은 옛 relay(404)면 기기 하나로 동작. 파이에 **0.3.0 배포함(12-23 15:02)**, 이전 판은 `/usr/local/bin/sunshine-relay.0.2.1`. 나스(id `nas`)도 등록함: 파이에서 본 MAC 이 DSM 값과 같음, 토큰은 `sunshine_secrets/nas-agent.txt`. 나스에 패키지를 깔기 전에는 앱에 "꺼짐"으로 나옴.
   - 나스 = 헤놀로지 SA6400(실제 기계 ThinkStation P510). `deploy/nas` → `tools/build-spk.py` → `dist/sunshine-agent-0.2.0-1.spk`. DSM 7 은 서명 없는 패키지에 root 를 안 줘서 sudoers(`allow-power.sh`, 작업 스케줄러에서 한 번)로 poweroff·reboot 만 허용.
   - **안 해 본 것**: 패키지의 실제 설치·시작·종료, 리눅스 에이전트 실행(WSL 시험은 권한 거절로 못 함. 문법·빌드·패키지 구조만 봄). DSM 의 sudo·`/etc/sudoers.d`·`/sbin/poweroff` 동작은 실제 나스에서 확인할 것.
   - 켜기 전에 볼 것: P510 BIOS 의 Wake on LAN 켜기·절전(ErP) 끄기, 로더의 MAC 과 실제 랜카드 MAC 이 다르면 `add-device.sh` 에 둘 다 쉼표로. 처음 끄는 시험은 집에서.
   - 앱: 기기가 둘 이상이면 카드 목록 → 누르면 기기 화면. 하나면 예전 화면 그대로. 설정의 "기본 기기" = 타일·아이콘 메뉴.
   - 위젯: 기기는 **위젯 자체의 설정**(`WidgetConfigActivity`: 놓을 때, 또는 길게 눌러 설정)에서 고름 — 사용자가 앱 설정에 넣지 말라고 함. 2x2 는 2대, 4x2 는 3대까지. 예전에 놓은 위젯은 기본 기기를 따라감.
   - 에뮬레이터에서 가짜 기기 2대로 확인: 목록·기기별 명령·예약·나스 확인창·권한/RAID 안내·기본 기기 타일·옛 relay·위젯 설정·다크, 튕김 0.
-- 지금 돌고 있는 판: relay **0.2.1**(파이, 12-23 배포·확인, 이전 것은 `/usr/local/bin/sunshine-relay.prev`), agent **0.1.1**(PC, 12-23 설치·확인), 앱 **0.1.2**(debug 서명, 12-23 사용자가 갤럭시에 `adb install -r` 로 설치했다고 함. 타일·위젯 4×1·아이콘 메뉴 갤럭시 확인 끝). **0.1.5**(위젯 5가지 크기 + 사용자가 정한 문구: 취소·삭제, "끄기"→**종료**, 상태는 켜짐/꺼짐/종료 중, **업타임**, **LAN 주소**·**WireGuard 주소** — 새 문구도 이 말로)는 `dist/sunshine-0.1.5.apk` 로 전달, 설치 대기.
+- 지금 돌고 있는 판: relay **0.3.0**(파이, 12-23), agent **0.1.1**(PC, 12-23 설치·확인), 앱 **0.1.2**(debug 서명, 12-23 사용자가 갤럭시에 `adb install -r` 로 설치했다고 함. 타일·위젯 4×1·아이콘 메뉴 갤럭시 확인 끝). **0.1.5**(위젯 5가지 크기 + 사용자가 정한 문구: 취소·삭제, "끄기"→**종료**, 상태는 켜짐/꺼짐/종료 중, **업타임**, **LAN 주소**·**WireGuard 주소** — 새 문구도 이 말로)는 `dist/sunshine-0.1.5.apk` 로 전달, 설치 대기.
 - setup 파일: `python -I tools/make-setup.py --secrets E:/claude/sunshine_secrets --lan <파이 LAN IP> --vpn <파이 wg IP>` → `sunshine_secrets/sunshine-setup.json` (리포 안·비밀 폴더 밖에는 안 씀, 값은 출력 안 함). 12-16 지금 쓰는 파일과 8칸 모두 같은 것 확인.
 - 디자인 캔버스: https://claude.ai/artifact/TSxQvGg3GtUcBgMtt3zFTX (B 채택).
 - **앱 아이콘(0.1.1, 12-20)**: 일출 "A2 붉은 새벽" — 사용자가 고름. 하늘=`ic_launcher_bg`, 해·바다=`ic_launcher_fg`(한 층이라 수평선이 안 어긋남), 테마 아이콘=`ic_launcher_mono`. 갤럭시 앱 정보 화면에서 확인. 후보 캔버스: https://claude.ai/artifact/XkpzSZrB6C5P1aCwGULDw9
