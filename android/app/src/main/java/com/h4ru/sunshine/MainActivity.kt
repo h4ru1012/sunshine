@@ -79,6 +79,7 @@ import java.time.format.DateTimeFormatter
 
 const val ACTION_WAKE = "com.h4ru.sunshine.WAKE"
 const val ACTION_SHUTDOWN = "com.h4ru.sunshine.SHUTDOWN"
+const val ACTION_RESTART = "com.h4ru.sunshine.RESTART"
 const val ACTION_SCHEDULE_30 = "com.h4ru.sunshine.SCHEDULE_30"
 const val ACTION_CANCEL = "com.h4ru.sunshine.CANCEL"
 
@@ -249,6 +250,7 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
         when (pendingAction) {
             ACTION_WAKE -> run(Command.Wake, "켜기 신호를 보냈어요.")
             ACTION_SHUTDOWN -> confirm = Confirm.Shutdown
+            ACTION_RESTART -> confirm = Confirm.Restart
             ACTION_SCHEDULE_30 -> run(Command.Schedule(30), "30분 뒤에 꺼져요.")
             ACTION_CANCEL -> run(Command.CancelSchedule, "예약을 취소했어요.")
         }

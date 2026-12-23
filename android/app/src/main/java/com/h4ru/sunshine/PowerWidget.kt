@@ -7,17 +7,23 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.SystemClock
 import android.view.View
 import android.widget.RemoteViews
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/** Home screen widget: PC name, state, and one button (켜기, or 끄기 which asks in the app). */
-class PowerWidget : AppWidgetProvider() {
+/**
+ * Home screen widget: state and a button (켜기, or 끄기 which asks in the app).
+ * One provider class per size, because the widget picker lists providers. This one is 4x1;
+ * its class name must stay, or widgets already on the home screen disappear.
+ */
+open class PowerWidget : AppWidgetProvider() {
+    protected open val layout = R.layout.widget_power
 
     override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
-        render(ctx, mgr, ids)
+        mgr.updateAppWidget(ids, views(ctx, layout))
         if (Repo.config.value != null) RelayJob.refresh(ctx)
     }
 
@@ -32,14 +38,25 @@ class PowerWidget : AppWidgetProvider() {
     companion object {
         private const val ACTION_WIDGET_WAKE = "com.h4ru.sunshine.WIDGET_WAKE"
         private const val ACTION_WIDGET_REFRESH = "com.h4ru.sunshine.WIDGET_REFRESH"
+        private val sizes = listOf(
+            PowerWidget::class.java to R.layout.widget_power,
+            PowerWidget1x1::class.java to R.layout.widget_power_1x1,
+            PowerWidget2x1::class.java to R.layout.widget_power_2x1,
+            PowerWidget2x2::class.java to R.layout.widget_power_2x2,
+            PowerWidget4x2::class.java to R.layout.widget_power_4x2,
+        )
         private val timeFmt = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
 
         fun updateAll(ctx: Context) {
             val mgr = AppWidgetManager.getInstance(ctx)
-            val ids = mgr.getAppWidgetIds(ComponentName(ctx, PowerWidget::class.java))
-            if (ids.isEmpty()) return
-            render(ctx, mgr, ids)
-            followUp(ctx)
+            var any = false
+            for ((cls, layout) in sizes) {
+                val ids = mgr.getAppWidgetIds(ComponentName(ctx, cls))
+                if (ids.isEmpty()) continue
+                mgr.updateAppWidget(ids, views(ctx, layout))
+                any = true
+            }
+            if (any) followUp(ctx)
         }
 
         /** While the PC is turning on or off, check again soon; the regular update is only every 30 minutes. */
@@ -56,22 +73,33 @@ class PowerWidget : AppWidgetProvider() {
             }
         }
 
-        private fun render(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
+        /** Colour from resources; on Android 12+ the launcher resolves it, so it follows dark mode by itself. */
+        private fun RemoteViews.color(ctx: Context, id: Int, method: String, res: Int) {
+            if (Build.VERSION.SDK_INT >= 31) setColor(id, method, res) else setInt(id, method, ctx.getColor(res))
+        }
+
+        private fun views(ctx: Context, layout: Int): RemoteViews {
             val c = Repo.cached()
             val configured = Repo.config.value != null
-            val v = RemoteViews(ctx.packageName, R.layout.widget_power)
-            v.setTextViewText(R.id.widget_name, c.name)
+            val v = RemoteViews(ctx.packageName, layout)
+            val small = layout == R.layout.widget_power_1x1
+            val wide = layout == R.layout.widget_power || layout == R.layout.widget_power_4x2
+            val off = c.scheduleAt?.let { timeFmt.format(it) }
 
             val (text, dot) = when {
-                !configured -> "설정이 필요해요" to R.drawable.dot_off
-                c.state == PcState.ON -> (if (c.scheduleAt != null) "켜짐 · ${timeFmt.format(c.scheduleAt)}에 꺼져요" else "켜짐") to R.drawable.dot_on
+                !configured -> (if (wide) "설정이 필요해요" else "설정 필요") to R.drawable.dot_off
+                c.state == PcState.ON -> when {
+                    off == null -> "켜짐"
+                    wide -> "켜짐 · ${off}에 꺼져요"
+                    small -> "~$off"
+                    else -> "${off}에 꺼짐"
+                } to R.drawable.dot_on
                 c.state == PcState.WAKING -> "켜는 중…" to R.drawable.dot_warn
                 c.state == PcState.STOPPING -> "끄는 중…" to R.drawable.dot_warn
                 c.state == PcState.OFF -> "꺼짐" to R.drawable.dot_off
-                else -> "연결 안 됨 · 눌러서 다시 확인" to R.drawable.dot_off
+                else -> (if (wide) "연결 안 됨 · 눌러서 다시 확인" else "연결 안 됨") to R.drawable.dot_off
             }
             v.setTextViewText(R.id.widget_status, text)
-            v.setImageViewResource(R.id.widget_dot, dot)
 
             val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             fun activity(action: String?, code: Int) = PendingIntent.getActivity(
@@ -84,26 +112,56 @@ class PowerWidget : AppWidgetProvider() {
                 ctx, code, Intent(ctx, PowerWidget::class.java).setAction(action), flags,
             )
 
-            v.setOnClickPendingIntent(R.id.widget_root, if (configured && c.state == null) broadcast(ACTION_WIDGET_REFRESH, 10) else activity(null, 11))
-            when {
-                !configured || c.state == PcState.WAKING || c.state == PcState.STOPPING || c.state == null ->
-                    v.setViewVisibility(R.id.widget_button, View.GONE)
-                c.state == PcState.ON -> {
-                    v.setViewVisibility(R.id.widget_button, View.VISIBLE)
-                    v.setTextViewText(R.id.widget_button, "끄기")
-                    v.setInt(R.id.widget_button, "setBackgroundResource", R.drawable.widget_btn_danger)
-                    v.setTextColor(R.id.widget_button, 0xFFFFFFFF.toInt())
-                    v.setOnClickPendingIntent(R.id.widget_button, activity(ACTION_SHUTDOWN, 12))
-                }
-                else -> {
-                    v.setViewVisibility(R.id.widget_button, View.VISIBLE)
-                    v.setTextViewText(R.id.widget_button, "켜기")
-                    v.setInt(R.id.widget_button, "setBackgroundResource", R.drawable.widget_btn_primary)
-                    v.setTextColor(R.id.widget_button, ctx.getColor(R.color.w_on_primary))
-                    v.setOnClickPendingIntent(R.id.widget_button, broadcast(ACTION_WIDGET_WAKE, 13))
+            val open = if (configured && c.state == null) broadcast(ACTION_WIDGET_REFRESH, 10) else activity(null, 11)
+            val on = configured && c.state == PcState.ON
+            // What the main button does now; null while there is nothing to press.
+            val press = when {
+                !configured -> null
+                on -> activity(ACTION_SHUTDOWN, 12)
+                c.state == PcState.OFF -> broadcast(ACTION_WIDGET_WAKE, 13)
+                else -> null
+            }
+
+            if (small) {
+                v.setInt(R.id.widget_icon, "setBackgroundResource", dot)
+                v.setOnClickPendingIntent(R.id.widget_root, press ?: open)
+                val hint = when { press == null -> ""; on -> ", 눌러서 끄기"; else -> ", 눌러서 켜기" }
+                v.setContentDescription(R.id.widget_root, "${c.name} $text$hint")
+                return v
+            }
+
+            v.setTextViewText(R.id.widget_name, c.name)
+            v.setImageViewResource(R.id.widget_dot, dot)
+            v.setOnClickPendingIntent(R.id.widget_root, open)
+
+            val icon = layout == R.layout.widget_power_2x1
+            val button = if (icon) R.id.widget_icon else R.id.widget_button
+            v.setViewVisibility(button, if (press != null) View.VISIBLE else View.GONE)
+            if (press != null) {
+                val label = if (on) "끄기" else "켜기"
+                if (icon) v.setContentDescription(button, label) else v.setTextViewText(button, label)
+                v.setInt(button, "setBackgroundResource", if (on) R.drawable.widget_btn_danger else R.drawable.widget_btn_primary)
+                v.color(ctx, button, if (icon) "setColorFilter" else "setTextColor", if (on) R.color.w_on_danger else R.color.w_on_primary)
+                v.setOnClickPendingIntent(button, press)
+            }
+
+            if (layout == R.layout.widget_power_4x2) {
+                v.setViewVisibility(R.id.widget_buttons, if (press != null) View.VISIBLE else View.GONE)
+                val vis = if (on) View.VISIBLE else View.GONE
+                v.setViewVisibility(R.id.widget_restart, vis)
+                v.setViewVisibility(R.id.widget_schedule, vis)
+                if (on) {
+                    v.setOnClickPendingIntent(R.id.widget_restart, activity(ACTION_RESTART, 15))
+                    v.setTextViewText(R.id.widget_schedule, if (off != null) "예약 취소" else "30분 뒤 끄기")
+                    v.setOnClickPendingIntent(R.id.widget_schedule, if (off != null) activity(ACTION_CANCEL, 16) else activity(ACTION_SCHEDULE_30, 17))
                 }
             }
-            mgr.updateAppWidget(ids, v)
+            return v
         }
     }
 }
+
+class PowerWidget1x1 : PowerWidget() { override val layout = R.layout.widget_power_1x1 }
+class PowerWidget2x1 : PowerWidget() { override val layout = R.layout.widget_power_2x1 }
+class PowerWidget2x2 : PowerWidget() { override val layout = R.layout.widget_power_2x2 }
+class PowerWidget4x2 : PowerWidget() { override val layout = R.layout.widget_power_4x2 }

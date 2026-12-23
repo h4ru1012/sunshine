@@ -4,6 +4,11 @@
     <string name="tile_label">PC 전원</string>
     <string name="widget_label">PC 전원</string>
     <string name="widget_desc">PC 상태와 켜기·끄기 버튼</string>
+    <string name="widget_desc_1x1">누르면 켜기·끄기, 색으로 상태 표시</string>
+    <string name="widget_desc_2x1">상태와 작은 켜기·끄기 버튼</string>
+    <string name="widget_desc_2x2">상태와 큰 켜기·끄기 버튼</string>
+    <string name="widget_desc_4x2">상태와 끄기·재시작·30분 뒤 끄기 버튼</string>
+    <string name="sc_restart">재시작</string>
     <string name="sc_wake">켜기</string>
     <string name="sc_shutdown">끄기</string>
     <string name="sc_schedule">30분 뒤 끄기</string>

@@ -5,8 +5,8 @@
 ## 한눈에 (2026-12-23 갱신)
 
 - **다 됨, 실기기 확인**: 폰 앱(갤럭시 SM-S948N)으로 상태·예약/취소·재시작·끄기→켜기(WoL) — 모바일 데이터로 밖에서(12-09). **집 와이파이 경로도 됨**: 12-20 19:14 앱(okhttp)이 집 랜 주소로 붙어 켜기 → 7번째 보낸 뒤 PC 응답.
-- **남은 것(급하지 않음)**: 빠른 설정 타일·홈 위젯·아이콘 길게 누르기 실기기 확인(사용자 답 기다림), 릴리스 서명 키(서명이 바뀌면 앱을 지우고 다시 깔고 설정도 다시 가져와야 함 — 사용자에게 먼저 말하기), 절전→WoL 시험(사용자가 할 때만), 폰 다운로드 폴더 `sunshine-setup.json` 은 12-20 에 보니 없음(다른 폴더·휴지통은 안 봄).
-- 지금 돌고 있는 판: relay **0.2.1**(파이, 12-23 배포·확인, 이전 것은 `/usr/local/bin/sunshine-relay.prev`), agent **0.1.1**(PC, 12-23 설치·확인), 앱 **0.1.2**(debug 서명, 12-23 사용자가 갤럭시에 `adb install -r` 로 설치했다고 함. 타일·위젯·아이콘 메뉴 실기기 확인은 아직).
+- **남은 것(급하지 않음)**: 릴리스 서명 키(서명이 바뀌면 앱을 지우고 다시 깔고 설정도 다시 가져와야 함 — 사용자에게 먼저 말하기), 절전→WoL 시험(사용자가 할 때만), 폰 다운로드 폴더 `sunshine-setup.json` 은 12-20 에 보니 없음(다른 폴더·휴지통은 안 봄).
+- 지금 돌고 있는 판: relay **0.2.1**(파이, 12-23 배포·확인, 이전 것은 `/usr/local/bin/sunshine-relay.prev`), agent **0.1.1**(PC, 12-23 설치·확인), 앱 **0.1.2**(debug 서명, 12-23 사용자가 갤럭시에 `adb install -r` 로 설치했다고 함. 타일·위젯 4×1·아이콘 메뉴 갤럭시 확인 끝). **0.1.3**(위젯 크기 추가)은 `dist/sunshine-0.1.3.apk` 로 전달, 설치 대기.
 - setup 파일: `python -I tools/make-setup.py --secrets E:/claude/sunshine_secrets --lan <파이 LAN IP> --vpn <파이 wg IP>` → `sunshine_secrets/sunshine-setup.json` (리포 안·비밀 폴더 밖에는 안 씀, 값은 출력 안 함). 12-16 지금 쓰는 파일과 8칸 모두 같은 것 확인.
 - 디자인 캔버스: https://claude.ai/artifact/TSxQvGg3GtUcBgMtt3zFTX (B 채택).
 - **앱 아이콘(0.1.1, 12-20)**: 일출 "A2 붉은 새벽" — 사용자가 고름. 하늘=`ic_launcher_bg`, 해·바다=`ic_launcher_fg`(한 층이라 수평선이 안 어긋남), 테마 아이콘=`ic_launcher_mono`. 갤럭시 앱 정보 화면에서 확인. 후보 캔버스: https://claude.ai/artifact/XkpzSZrB6C5P1aCwGULDw9
@@ -44,7 +44,7 @@
 - 설정: 한 번 가져오는 `sunshine-setup.json` {host, lan, vpn, token, name, cert(DER b64), key(PKCS#8 DER b64)} → 앱 전용 저장소 `files/config.json`. p12 는 안드로이드 판마다 PBES2 지원이 달라서 안 씀. 만드는 법: `E:\claude\sunshine_secrets\phone.p12` 에서 openssl 로 cert/key DER 뽑아 python 으로 JSON (이 대화 기록 참고, 스크립트화는 아직).
 - 통신(`Api.kt`): OkHttp 커스텀 Dns — 와이파이면 lan(<파이 집 안 주소>) 먼저, VPN 이면 vpn(<파이 WireGuard 주소>) 먼저, 그다음 공인 DNS. TLS 는 늘 host 이름으로 검증.
 - 화면(`MainActivity.kt`): 상태 카드, 예약 배너+취소, 켜짐=끄기·재시작·절전·예약(2×2), 꺼짐=큰 켜기, 켜는/끄는 중 표시, 확인 대화상자, 예약 시트(끄기/재시작, 15·30·60·120분, 직접 1~1440), 설정 화면(정보·다시 가져오기·지우기). 화면 보일 때 5초(전환 중 2초)마다 상태.
-- 빠른 설정 타일(`PowerTileService`), 홈 위젯 4×1(`PowerWidget`, RemoteViews), 아이콘 길게 누르기(`res/xml/shortcuts.xml`: 켜기·끄기·30분 뒤 끄기·예약 취소). 끄기는 늘 앱의 확인 대화상자로.
+- 빠른 설정 타일(`PowerTileService`), 홈 위젯 5종(`PowerWidget.kt`, RemoteViews: 4×1 `PowerWidget` + `PowerWidget1x1/2x1/2x2/4x2`; 고르는 목록이 provider 단위라 크기마다 클래스가 하나씩. `PowerWidget` 이름은 바꾸면 이미 놓은 위젯이 사라짐. 4×2 에 절전은 일부러 안 넣음 — 절전→WoL 미확인), 아이콘 길게 누르기(`res/xml/shortcuts.xml`: 켜기·끄기·30분 뒤 끄기·예약 취소). 끄기는 늘 앱의 확인 대화상자로.
 - **실기기 확인(갤럭시 SM-S948N, 12-09 학교 모바일 데이터)**: 상태, 예약→취소, 재시작 → PC 재부팅 → 에이전트 자동 시작까지 됨.
 
 ## relay 0.2.0 (2026-12-09) — 켜기 안 되던 것
@@ -58,7 +58,7 @@
 **아직 안 한 것**
 1. ~~끄기 → WoL 켜기~~ 됨(12-09).
 2. 절전 → WoL 깨우기 시험.
-3. 타일·위젯·아이콘 메뉴는 실기기 미확인. ~~집 와이파이 경로~~ 됨(12-20).
+3. ~~타일·위젯·아이콘 메뉴~~ 갤럭시 확인됨(12-23). ~~집 와이파이 경로~~ 됨(12-20).
 4. ~~폰 다운로드 폴더의 `sunshine-setup.json`~~ 12-20 확인, 없음.
 - 참고: 12-20 바깥 스캐너(Palo Alto Cortex Xpanse)가 `/` 를 두드렸지만 인증서가 없어서 nginx 에서 막힘 — 정상.
 - 12-20 에는 갤럭시가 무선 adb 로 붙어 있었음(V50 은 USB, 승인 안 됨). `adb install -r` 로 덮어 깔면 설정이 남음.
