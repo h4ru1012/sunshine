@@ -11,4 +11,6 @@
     android:initialLayout="@layout/widget_power_1x1"
     android:previewLayout="@layout/widget_power_1x1"
     android:description="@string/widget_desc_1x1"
+    android:configure="com.h4ru.sunshine.WidgetConfigActivity"
+    android:widgetFeatures="reconfigurable"
     android:widgetCategory="home_screen" />

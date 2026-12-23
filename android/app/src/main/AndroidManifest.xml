@@ -35,6 +35,14 @@
             android:exported="false"
             android:targetActivity=".MainActivity" />
 
+        <!-- The widget's settings; the home screen opens it. -->
+        <activity
+            android:name=".WidgetConfigActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Sunshine" />
+
         <service
             android:name=".PowerTileService"
             android:exported="true"

@@ -2,6 +2,7 @@ package com.h4ru.sunshine
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -15,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -54,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,9 +67,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -86,33 +93,41 @@ const val ACTION_CANCEL = "com.h4ru.sunshine.CANCEL"
 /** Private alias of MainActivity (not exported): the only way in for the actions above, so other apps can't send them. */
 private const val COMMAND_ENTRY = "com.h4ru.sunshine.CommandEntry"
 
-fun commandIntent(ctx: Context, action: String): Intent =
-    Intent(action).setClassName(ctx.packageName, COMMAND_ENTRY)
+/** The device travels as data, not as an extra, so intents for different devices stay different PendingIntents. */
+fun commandIntent(ctx: Context, action: String, device: String): Intent =
+    Intent(action, deviceUri(device)).setClassName(ctx.packageName, COMMAND_ENTRY)
+
+fun deviceUri(device: String): Uri = Uri.Builder().scheme("sunshine").authority("device").appendPath(device).build()
+
+/** A request from a shortcut, the tile or a widget. No action: just show the device. */
+private data class Request(val action: String?, val device: String?)
 
 class MainActivity : ComponentActivity() {
-    private var pendingAction by mutableStateOf<String?>(null)
+    private var pending by mutableStateOf<Request?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         // Only for a real launch: not when Android rebuilds the screen (rotation) or reopens it from recents.
-        if (savedInstanceState == null) pendingAction = commandOf(intent)
+        if (savedInstanceState == null) pending = requestOf(intent)
         setContent {
             SunshineTheme {
-                App(pendingAction) { pendingAction = null }
+                App(pending) { pending = null }
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        commandOf(intent)?.let { pendingAction = it }
+        requestOf(intent)?.let { pending = it }
     }
 
-    private fun commandOf(i: Intent?): String? = i
-        ?.takeIf { it.component?.className == COMMAND_ENTRY }
-        ?.takeIf { it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 }
-        ?.action
+    private fun requestOf(i: Intent?): Request? {
+        if (i == null || i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
+        val device = i.data?.takeIf { it.scheme == "sunshine" }?.lastPathSegment
+        val action = i.action.takeIf { i.component?.className == COMMAND_ENTRY }
+        return if (action == null && device == null) null else Request(action, device)
+    }
 }
 
 private val timeFmt = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
@@ -135,19 +150,44 @@ private fun fmtAgo(t: Instant?): String {
     return if (s < 10) "방금" else if (s < 60) "${s}초 전" else "${s / 60}분 전"
 }
 
-private enum class Confirm(val title: String, val body: String, val button: String, val cmd: Command) {
-    Shutdown("PC를 종료할까요?", "5초 뒤에 종료돼요. 저장하지 않은 작업은 사라져요.", "종료", Command.Shutdown),
-    Restart("PC를 재시작할까요?", "5초 뒤에 재시작돼요. 저장하지 않은 작업은 사라져요.", "재시작", Command.Restart),
-    Sleep("PC를 절전할까요?", "켜기 버튼으로 다시 깨울 수 있어요.", "절전", Command.Sleep),
+private enum class Confirm(val action: String, val button: String, val cmd: Command) {
+    Shutdown("shutdown", "종료", Command.Shutdown),
+    Restart("restart", "재시작", Command.Restart),
+    Sleep("sleep", "절전", Command.Sleep),
+}
+
+/** "나스를", "거실을": the object particle by the last letter's sound. */
+private fun withObject(name: String): String {
+    val c = name.lastOrNull() ?: return name
+    val closed = if (c in '가'..'힣') (c - '가') % 28 != 0 else c.uppercaseChar() in "LMNR013678"
+    return name + if (closed) "을" else "를"
+}
+
+/** What the confirmation says for this device. */
+private fun confirmBody(c: Confirm, d: Device): String {
+    val base = when {
+        c == Confirm.Sleep -> "켜기 버튼으로 다시 깨울 수 있어요."
+        d.isNas -> "5초 뒤에 ${c.button}돼요. ${d.name}에서 돌던 서비스도 모두 멈춰요."
+        else -> "5초 뒤에 ${c.button}돼요. 저장하지 않은 작업은 사라져요."
+    }
+    return if (d.status?.raidBusy == true) "$base\n\n지금 RAID 작업(복구·검사)을 하고 있어요. 끝난 뒤에 하는 편이 안전해요." else base
+}
+
+private fun stateLabel(s: PcState?) = when (s) {
+    PcState.ON -> "켜짐"
+    PcState.OFF -> "꺼짐"
+    PcState.WAKING -> "켜는 중"
+    PcState.STOPPING -> "종료 중"
+    null -> "확인 중"
 }
 
 @Composable
-private fun App(pendingAction: String?, consumeAction: () -> Unit) {
+private fun App(pending: Request?, consume: () -> Unit) {
     val cfg by Repo.config.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
     val p = LocalPalette.current
-    // Commands are handled on the home screen.
-    LaunchedEffect(pendingAction) { if (pendingAction != null) showSettings = false }
+    // Requests are handled on the home screen.
+    LaunchedEffect(pending) { if (pending != null) showSettings = false }
 
     Surface(color = p.bg, modifier = Modifier.fillMaxSize()) {
         when {
@@ -156,7 +196,7 @@ private fun App(pendingAction: String?, consumeAction: () -> Unit) {
                 BackHandler { showSettings = false }
                 SettingsScreen(cfg!!) { showSettings = false }
             }
-            else -> HomeScreen(cfg!!, pendingAction, consumeAction) { showSettings = true }
+            else -> HomeScreen(cfg!!, pending, consume) { showSettings = true }
         }
     }
 }
@@ -202,43 +242,52 @@ private fun SetupScreen() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeAction: () -> Unit, openSettings: () -> Unit) {
+private fun HomeScreen(cfg: SunshineConfig, pending: Request?, consume: () -> Unit, openSettings: () -> Unit) {
     val p = LocalPalette.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    var status by remember { mutableStateOf<PcStatus?>(null) }
+    // Names from last time until the server answers.
+    var devices by remember(cfg) {
+        mutableStateOf(Repo.cachedAll().map { Device(it.id, it.name, it.type, emptyList(), null) })
+    }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }         // last status check
     var commandError by remember { mutableStateOf<String?>(null) }  // last command; a good status check must not hide it
     var busy by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf<Confirm?>(null) }
-    var showSchedule by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<Pair<Confirm, String>?>(null) } // and the device it is for
+    var schedulingFor by remember { mutableStateOf<String?>(null) }
     var tick by remember { mutableStateOf(0) }
 
+    val many = devices.size > 1
+    val device = if (many) devices.firstOrNull { it.id == selected } else devices.first()
+    fun byId(id: String) = devices.firstOrNull { it.id == id }
+
     suspend fun refresh() {
-        Repo.refresh().onSuccess { status = it; error = null }.onFailure { error = it.message }
+        Repo.refresh().onSuccess { devices = it; error = null }.onFailure { error = it.message }
     }
 
-    fun run(cmd: Command, done: String) {
+    /** done is the toast; with more than one device it starts with the name. */
+    fun run(id: String, cmd: Command, done: String) {
+        val name = byId(id)?.name ?: ""
         scope.launch {
             busy = true
             commandError = null
-            val err = try { Repo.run(cmd) } finally { busy = false }
-            if (err != null) commandError = err else Toast.makeText(ctx, done, Toast.LENGTH_SHORT).show()
+            val err = try { Repo.run(id, cmd) } finally { busy = false }
+            if (err != null) commandError = if (many) "$name: $err" else err
+            else Toast.makeText(ctx, if (many) "$name: $done" else done, Toast.LENGTH_SHORT).show()
             refresh()
         }
     }
 
-    // Poll while the screen is visible; faster while the PC is changing state.
+    // Poll while the screen is visible; faster while a device is changing state.
     LaunchedEffect(cfg) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 refresh()
-                val s = status?.state
-                delay(if (s == PcState.WAKING || s == PcState.STOPPING) 2000 else 5000)
+                delay(if (devices.any { it.status?.state == PcState.WAKING || it.status?.state == PcState.STOPPING }) 2000 else 5000)
             }
         }
     }
@@ -246,25 +295,41 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
     LaunchedEffect(Unit) { while (true) { delay(1000); tick++ } }
 
     // Shortcut / tile / widget requests.
-    LaunchedEffect(pendingAction) {
-        when (pendingAction) {
-            ACTION_WAKE -> run(Command.Wake, "켜기 신호를 보냈어요.")
-            ACTION_SHUTDOWN -> confirm = Confirm.Shutdown
-            ACTION_RESTART -> confirm = Confirm.Restart
-            ACTION_SCHEDULE_30 -> run(Command.Schedule(30), "30분 뒤에 종료돼요.")
-            ACTION_CANCEL -> run(Command.CancelSchedule, "예약을 취소했어요.")
+    LaunchedEffect(pending) {
+        if (pending == null) return@LaunchedEffect
+        val id = pending.device ?: Repo.defaultId()
+        consume()
+        if (byId(id) == null) {
+            commandError = "서버에 없는 기기예요. 위젯을 지우고 다시 놓아 주세요."
+            return@LaunchedEffect
         }
-        if (pendingAction != null) consumeAction()
+        selected = id
+        when (pending.action) {
+            ACTION_WAKE -> run(id, Command.Wake, "켜기 신호를 보냈어요.")
+            ACTION_SHUTDOWN -> confirm = Confirm.Shutdown to id
+            ACTION_RESTART -> confirm = Confirm.Restart to id
+            ACTION_SCHEDULE_30 -> run(id, Command.Schedule(30), "30분 뒤에 종료돼요.")
+            ACTION_CANCEL -> run(id, Command.CancelSchedule, "예약을 취소했어요.")
+        }
     }
 
-    val s = status
+    BackHandler(many && device != null) { selected = null; commandError = null }
+
     Column(
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
             .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("내 PC", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = p.text, modifier = Modifier.weight(1f))
+            if (many && device != null) {
+                IconButton(onClick = { selected = null; commandError = null }, modifier = Modifier.semantics { contentDescription = "뒤로" }) {
+                    Icon(painterResource(R.drawable.ic_back), null, tint = p.text)
+                }
+            }
+            Text(
+                if (!many) "내 PC" else device?.name ?: "내 기기", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = p.text,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
             IconButton(
                 onClick = openSettings,
                 modifier = Modifier.size(44.dp).semantics { contentDescription = "설정" },
@@ -273,7 +338,123 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
             ) { Icon(painterResource(R.drawable.ic_tune), contentDescription = null, modifier = Modifier.size(20.dp)) }
         }
 
-        StatusCard(cfg, s, tick)
+        if (device == null) {
+            commandError?.let { Banner("명령을 보내지 못했어요. $it", p.errorBg, p.errorText) { commandError = null } }
+            error?.let { Banner(it, p.errorBg, p.errorText) }
+            certWarning(cfg)?.let { Banner(it, p.warnBg, p.warnText) }
+            for (d in devices) DeviceCard(
+                d, stale = error != null, enabled = !busy, open = { selected = d.id },
+                wake = { run(d.id, Command.Wake, "켜기 신호를 보냈어요.") },
+                shutdown = { confirm = Confirm.Shutdown to d.id },
+            )
+        } else {
+            DeviceDetail(
+                cfg, device, tick, busy, error, commandError, { commandError = null },
+                run = { cmd, done -> run(device.id, cmd, done) },
+                ask = { confirm = it to device.id }, schedule = { schedulingFor = device.id },
+            )
+        }
+
+        Text(
+            "${cfg.host} · 인증서 ${DateTimeFormatter.ofPattern("yyyy.MM.dd").withZone(ZoneId.systemDefault()).format(cfg.certificate.notAfter.toInstant())}까지",
+            fontSize = 12.sp, color = p.muted, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+    }
+
+    confirm?.let { (c, id) ->
+        val d = byId(id) ?: return@let
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("${withObject(if (many) d.name else "PC")} ${c.button}할까요?") },
+            text = { Text(confirmBody(c, d)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    run(id, c.cmd, "${c.button} 명령을 보냈어요.")
+                }) { Text(c.button, color = if (c == Confirm.Sleep) p.text else p.danger, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("취소", color = p.muted) } },
+            containerColor = p.card,
+        )
+    }
+
+    schedulingFor?.let { id ->
+        ScheduleSheet(
+            title = if (many) "${byId(id)?.name} 예약" else "예약",
+            windows = byId(id)?.isNas != true,
+            onDismiss = { schedulingFor = null },
+            onPick = { minutes, action ->
+                schedulingFor = null
+                val verb = if (action == "restart") "재시작돼요" else "종료돼요"
+                run(id, Command.Schedule(minutes, action), "${fmtDuration(minutes * 60L)} 뒤에 $verb.")
+            },
+        )
+    }
+}
+
+/** One line of the list: state, and the button that makes sense now. */
+@Composable
+private fun DeviceCard(d: Device, stale: Boolean, enabled: Boolean, open: () -> Unit, wake: () -> Unit, shutdown: () -> Unit) {
+    val p = LocalPalette.current
+    val s = d.status.takeUnless { stale }
+    val (color, iconBg) = stateColors(s?.state)
+    Surface(onClick = open, shape = RoundedCornerShape(20.dp), color = p.card, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            DeviceIcon(d, color, iconBg)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(d.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                StateLine(s?.state, color)
+                s?.schedule?.let {
+                    Text("${timeFmt.format(it.at)} ${if (it.action == "restart") "재시작" else "종료"} 예정", fontSize = 13.sp, color = p.warnSub)
+                }
+            }
+            when (s?.state) {
+                PcState.ON -> BigButton("종료", p.danger, p.onDanger, Modifier.height(44.dp), enabled = enabled, small = true, onClick = shutdown)
+                PcState.OFF -> BigButton("켜기", p.primary, p.onPrimary, Modifier.height(44.dp), enabled = enabled, small = true, onClick = wake)
+                PcState.WAKING, PcState.STOPPING -> CircularProgressIndicator(Modifier.size(24.dp), color = p.muted, strokeWidth = 3.dp)
+                null -> {}
+            }
+        }
+    }
+}
+
+@Composable
+private fun stateColors(s: PcState?): Pair<Color, Color> {
+    val p = LocalPalette.current
+    return when (s) {
+        PcState.ON -> p.ok to p.okBg
+        PcState.WAKING, PcState.STOPPING -> p.warnSub to p.warnBg
+        PcState.OFF, null -> p.muted to p.offBg
+    }
+}
+
+@Composable
+private fun DeviceIcon(d: Device, color: Color, bg: Color) {
+    Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(bg), contentAlignment = Alignment.Center) {
+        Icon(painterResource(if (d.isNas) R.drawable.ic_nas else R.drawable.ic_monitor), null, tint = color, modifier = Modifier.size(26.dp))
+    }
+}
+
+@Composable
+private fun StateLine(s: PcState?, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+        Spacer(Modifier.width(6.dp))
+        Text(stateLabel(s), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = color)
+    }
+}
+
+/** Everything about one device; the whole home screen when there is only one. */
+@Composable
+private fun ColumnScope.DeviceDetail(
+    cfg: SunshineConfig, d: Device, tick: Int, busy: Boolean, error: String?, commandError: String?, closeError: () -> Unit,
+    run: (Command, String) -> Unit, ask: (Confirm) -> Unit, schedule: () -> Unit,
+) {
+        val p = LocalPalette.current
+        val s = d.status
+        StatusCard(d, s, tick)
 
         s?.schedule?.let { sch ->
             val remain = remember(tick, sch) { Duration.between(Instant.now(), sch.at).seconds }
@@ -294,27 +475,31 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
             }
         }
 
-        commandError?.let { Banner("명령을 보내지 못했어요. $it", p.errorBg, p.errorText) { commandError = null } }
+        commandError?.let { Banner("명령을 보내지 못했어요. $it", p.errorBg, p.errorText, closeError) }
         error?.let { Banner(it, p.errorBg, p.errorText) }
         s?.warning?.let { Banner(it, p.warnBg, p.warnText) }
         certWarning(cfg)?.let { Banner(it, p.warnBg, p.warnText) }
 
         when (s?.state) {
             PcState.ON -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Tile("종료", R.drawable.ic_power, p.danger, p.onDanger, !busy, Modifier.weight(1f)) { confirm = Confirm.Shutdown }
-                    Tile("재시작", R.drawable.ic_restart, p.card, p.text, !busy, Modifier.weight(1f)) { confirm = Confirm.Restart }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Tile("절전", R.drawable.ic_sleep, p.card, p.text, !busy, Modifier.weight(1f)) { confirm = Confirm.Sleep }
-                    Tile("종료 예약", R.drawable.ic_timer, p.card, p.text, !busy, Modifier.weight(1f)) { showSchedule = true }
+                val tiles = Confirm.entries.filter { it.action in d.actions }
+                // Two in a row; the schedule comes last.
+                (tiles + null).chunked(2).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        for (c in row) when (c) {
+                            Confirm.Shutdown -> Tile("종료", R.drawable.ic_power, p.danger, p.onDanger, !busy, Modifier.weight(1f)) { ask(c) }
+                            Confirm.Restart -> Tile("재시작", R.drawable.ic_restart, p.card, p.text, !busy, Modifier.weight(1f)) { ask(c) }
+                            Confirm.Sleep -> Tile("절전", R.drawable.ic_sleep, p.card, p.text, !busy, Modifier.weight(1f)) { ask(c) }
+                            null -> Tile("종료 예약", R.drawable.ic_timer, p.card, p.text, !busy, Modifier.weight(1f), schedule)
+                        }
+                    }
                 }
             }
             PcState.OFF -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 BigButton("켜기", p.primary, p.onPrimary, Modifier.fillMaxWidth().height(72.dp), enabled = !busy, icon = R.drawable.ic_power) {
                     run(Command.Wake, "켜기 신호를 보냈어요.")
                 }
-                Text("켜는 데 보통 30초~1분 걸려요.", fontSize = 13.sp, color = p.muted, modifier = Modifier.padding(start = 4.dp))
+                Text(if (d.isNas) "나스는 켜는 데 몇 분 걸려요." else "켜는 데 보통 30초~1분 걸려요.", fontSize = 13.sp, color = p.muted, modifier = Modifier.padding(start = 4.dp))
             }
             PcState.WAKING, PcState.STOPPING -> Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.card).padding(20.dp),
@@ -323,8 +508,8 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
                 CircularProgressIndicator(Modifier.size(28.dp), color = p.text, strokeWidth = 3.dp)
                 Spacer(Modifier.width(16.dp))
                 Column {
-                    Text(if (s.state == PcState.WAKING) "켜는 중" else "종료 중", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text(if (s.state == PcState.WAKING) "3분이 지나도 안 켜지면 BIOS의 Wake on LAN 설정을 확인해 주세요." else "잠시 뒤 꺼짐으로 바뀌어요.",
+                    Text(stateLabel(s.state), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = p.text)
+                    Text(if (s.state == PcState.WAKING) "${if (d.isNas) "10분" else "3분"}이 지나도 안 켜지면 BIOS의 Wake on LAN 설정을 확인해 주세요." else "잠시 뒤 꺼짐으로 바뀌어요.",
                         fontSize = 13.sp, color = p.muted)
                 }
             }
@@ -332,68 +517,22 @@ private fun HomeScreen(cfg: SunshineConfig, pendingAction: String?, consumeActio
                 CircularProgressIndicator(color = p.muted)
             }
         }
-
-        Text(
-            "${cfg.host} · 인증서 ${DateTimeFormatter.ofPattern("yyyy.MM.dd").withZone(ZoneId.systemDefault()).format(cfg.certificate.notAfter.toInstant())}까지",
-            fontSize = 12.sp, color = p.muted, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-    }
-
-    confirm?.let { c ->
-        AlertDialog(
-            onDismissRequest = { confirm = null },
-            title = { Text(c.title) },
-            text = { Text(c.body) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirm = null
-                    run(c.cmd, "${c.button} 명령을 보냈어요.")
-                }) { Text(c.button, color = if (c == Confirm.Sleep) p.text else p.danger, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("취소", color = p.muted) } },
-            containerColor = p.card,
-        )
-    }
-
-    if (showSchedule) {
-        ScheduleSheet(
-            onDismiss = { showSchedule = false },
-            onPick = { minutes, action ->
-                showSchedule = false
-                val verb = if (action == "restart") "재시작돼요" else "종료돼요"
-                run(Command.Schedule(minutes, action), "${fmtDuration(minutes * 60L)} 뒤에 $verb.")
-            },
-        )
-    }
 }
 
 @Composable
-private fun StatusCard(cfg: SunshineConfig, s: PcStatus?, tick: Int) {
+private fun StatusCard(d: Device, s: PcStatus?, tick: Int) {
     val p = LocalPalette.current
-    val (label, color, iconBg) = when (s?.state) {
-        PcState.ON -> Triple("켜짐", p.ok, p.okBg)
-        PcState.OFF -> Triple("꺼짐", p.muted, p.offBg)
-        PcState.WAKING -> Triple("켜는 중", p.warnSub, p.warnBg)
-        PcState.STOPPING -> Triple("종료 중", p.warnSub, p.warnBg)
-        null -> Triple("확인 중", p.muted, p.offBg)
-    }
+    val (color, iconBg) = stateColors(s?.state)
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.card).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(iconBg), contentAlignment = Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_monitor), null, tint = color, modifier = Modifier.size(26.dp))
-            }
+            DeviceIcon(d, color, iconBg)
             Spacer(Modifier.width(14.dp))
             Column {
-                Text(s?.hostname ?: cfg.pcName, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(color))
-                    Spacer(Modifier.width(6.dp))
-                    Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = color)
-                }
+                Text(s?.hostname ?: d.name, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
+                StateLine(s?.state, color)
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
@@ -432,7 +571,7 @@ private fun Tile(label: String, icon: Int, bg: Color, fg: Color, enabled: Boolea
 }
 
 @Composable
-private fun BigButton(
+internal fun BigButton(
     text: String, bg: Color, fg: Color, modifier: Modifier, enabled: Boolean = true,
     icon: Int? = null, small: Boolean = false, onClick: () -> Unit,
 ) {
@@ -475,7 +614,7 @@ private fun certWarning(cfg: SunshineConfig): String? {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ScheduleSheet(onDismiss: () -> Unit, onPick: (Int, String) -> Unit) {
+private fun ScheduleSheet(title: String, windows: Boolean, onDismiss: () -> Unit, onPick: (Int, String) -> Unit) {
     val p = LocalPalette.current
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var minutes by remember { mutableStateOf(30) }
@@ -487,7 +626,7 @@ private fun ScheduleSheet(onDismiss: () -> Unit, onPick: (Int, String) -> Unit) 
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = p.card) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("예약", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = p.text)
+            Text(title, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = p.text)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 listOf("shutdown" to "종료", "restart" to "재시작").forEachIndexed { i, (v, l) ->
                     SegmentedButton(
@@ -524,7 +663,7 @@ private fun ScheduleSheet(onDismiss: () -> Unit, onPick: (Int, String) -> Unit) 
                 if (picked != null) p.primary else p.line, if (picked != null) p.onPrimary else p.muted,
                 Modifier.fillMaxWidth().height(56.dp), enabled = picked != null,
             ) { picked?.let { onPick(it, action) } }
-            Text("PC 화면에도 윈도우가 미리 알려 줘요.", fontSize = 13.sp, color = p.muted)
+            if (windows) Text("PC 화면에도 윈도우가 미리 알려 줘요.", fontSize = 13.sp, color = p.muted)
         }
     }
 }
@@ -534,6 +673,8 @@ private fun SettingsScreen(cfg: SunshineConfig, close: () -> Unit) {
     val p = LocalPalette.current
     var error by remember { mutableStateOf<String?>(null) }
     var ask by remember { mutableStateOf(false) }
+    val devices = remember { Repo.cachedAll() }
+    var default by remember { mutableStateOf(Repo.defaultId()) }
     val import = rememberImporter { err -> error = err; if (err == null) close() }
     val dateFmt = DateTimeFormatter.ofPattern("yyyy.MM.dd").withZone(ZoneId.systemDefault())
 
@@ -559,6 +700,21 @@ private fun SettingsScreen(cfg: SunshineConfig, close: () -> Unit) {
             Info("인증서 만료", dateFmt.format(cfg.certificate.notAfter.toInstant()))
             Info("토큰", "••••" + cfg.token.takeLast(4))
         }
+        if (devices.size > 1) Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.card).padding(vertical = 16.dp),
+        ) {
+            Text("기본 기기", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = p.text, modifier = Modifier.padding(horizontal = 20.dp))
+            Text("빠른 설정 타일과 아이콘 메뉴로 켜고 끌 기기예요.", fontSize = 13.sp, color = p.muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+            for (d in devices) Row(
+                Modifier.fillMaxWidth().selectable(d.id == default, role = Role.RadioButton) { Repo.setDefault(d.id); default = d.id }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = d.id == default, onClick = null)
+                Spacer(Modifier.width(12.dp))
+                Text(d.name, fontSize = 15.sp, color = p.text)
+            }
+        }
         error?.let { Banner(it, p.errorBg, p.errorText) }
         BigButton("설정 파일 다시 가져오기", p.primary, p.onPrimary, Modifier.fillMaxWidth().height(52.dp), onClick = import)
         Box(
@@ -566,7 +722,7 @@ private fun SettingsScreen(cfg: SunshineConfig, close: () -> Unit) {
         ) {
             BigButton("이 폰에서 설정 삭제", Color.Transparent, p.danger, Modifier.fillMaxSize()) { ask = true }
         }
-        Text("빠른 설정 타일: 알림창을 내려 연필(편집)에서 'PC 전원'을 끌어다 놓아요.\n위젯: 홈 화면을 길게 눌러 위젯에서 Sunshine을 골라요.",
+        Text("빠른 설정 타일: 알림창을 내려 연필(편집)에서 'PC 전원'을 끌어다 놓아요.\n위젯: 홈 화면을 길게 눌러 위젯에서 Sunshine을 골라요. 놓은 위젯을 길게 누르면 설정에서 기기를 바꿀 수 있어요.",
             fontSize = 13.sp, color = p.muted, lineHeight = 20.sp)
     }
 

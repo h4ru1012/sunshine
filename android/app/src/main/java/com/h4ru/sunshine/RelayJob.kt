@@ -28,7 +28,8 @@ class RelayJob : JobService() {
         running[params.jobId] = scope.launch {
             // A tap that could not be sent in time (no network) must not turn the PC on hours later.
             val age = System.currentTimeMillis() - params.extras.getLong(ASKED_AT)
-            if (params.jobId == ID_WAKE && age in 0..WAKE_MAX_AGE_MS) Repo.run(Command.Wake) else Repo.refresh()
+            val wake = params.extras.getString(WAKE)
+            if (wake != null && age in 0..WAKE_MAX_AGE_MS) Repo.run(wake, Command.Wake) else Repo.refresh()
             // Follow along while the tile is on screen and the PC is changing state.
             while (PowerTileService.listening && Repo.cached().state.let { it == PcState.WAKING || it == PcState.STOPPING }) {
                 delay(3000)
@@ -51,18 +52,19 @@ class RelayJob : JobService() {
 
     companion object {
         private const val ID_REFRESH = 1
-        private const val ID_WAKE = 2
+        private const val ID_WAKE = 0x10000 // plus 16 bits per device, so waking one does not replace another
+        private const val WAKE = "wake"
         private const val ASKED_AT = "asked_at"
         private const val WAKE_MAX_AGE_MS = 60_000L
 
-        fun refresh(ctx: Context) = start(ctx, ID_REFRESH)
-        fun wake(ctx: Context) = start(ctx, ID_WAKE)
+        fun refresh(ctx: Context) = start(ctx, ID_REFRESH, null)
+        fun wake(ctx: Context, device: String) = start(ctx, ID_WAKE + (device.hashCode() and 0xffff), device)
 
-        private fun start(ctx: Context, id: Int) {
+        private fun start(ctx: Context, id: Int, wake: String?) {
             val js = ctx.getSystemService(JobScheduler::class.java)
             fun job(fast: Boolean) = JobInfo.Builder(id, ComponentName(ctx, RelayJob::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setExtras(PersistableBundle().apply { putLong(ASKED_AT, System.currentTimeMillis()) })
+                .setExtras(PersistableBundle().apply { putLong(ASKED_AT, System.currentTimeMillis()); putString(WAKE, wake) })
                 .apply { if (fast && Build.VERSION.SDK_INT >= 31) setExpedited(true) }
                 .build()
             // Expedited jobs start at once but have a daily quota.

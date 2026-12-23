@@ -10,4 +10,6 @@
     android:initialLayout="@layout/widget_power"
     android:previewLayout="@layout/widget_power"
     android:description="@string/widget_desc"
+    android:configure="com.h4ru.sunshine.WidgetConfigActivity"
+    android:widgetFeatures="reconfigurable"
     android:widgetCategory="home_screen" />

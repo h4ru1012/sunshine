@@ -43,7 +43,7 @@ func loadConfig() (config, error) {
 	}
 	first := deviceConfig{
 		ID:         "pc",
-		Name:       env("SUNSHINE_PC_NAME", "PC"),
+		Name:       os.Getenv("SUNSHINE_PC_NAME"), // empty: the app uses the name in its setup file,
 		Type:       "pc",
 		MAC:        os.Getenv("SUNSHINE_PC_MAC"),
 		AgentURL:   os.Getenv("SUNSHINE_AGENT_URL"),

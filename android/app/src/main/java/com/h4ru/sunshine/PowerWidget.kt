@@ -23,13 +23,16 @@ open class PowerWidget : AppWidgetProvider() {
     protected open val layout = R.layout.widget_power
 
     override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
-        mgr.updateAppWidget(ids, views(ctx, layout))
+        val size = sizes.first { it.layout == layout }
+        for (id in ids) mgr.updateAppWidget(id, views(ctx, size, WidgetDevice.of(ctx, id)))
         if (Repo.config.value != null) RelayJob.refresh(ctx)
     }
 
+    override fun onDeleted(ctx: Context, ids: IntArray) = WidgetDevice.forget(ctx, ids)
+
     override fun onReceive(ctx: Context, intent: Intent) {
         when (intent.action) {
-            ACTION_WIDGET_WAKE -> RelayJob.wake(ctx)
+            ACTION_WIDGET_WAKE -> intent.data?.lastPathSegment?.let { RelayJob.wake(ctx, it) }
             ACTION_WIDGET_REFRESH -> if (Repo.config.value != null) RelayJob.refresh(ctx)
             else -> super.onReceive(ctx, intent)
         }
@@ -38,39 +41,45 @@ open class PowerWidget : AppWidgetProvider() {
     companion object {
         private const val ACTION_WIDGET_WAKE = "com.h4ru.sunshine.WIDGET_WAKE"
         private const val ACTION_WIDGET_REFRESH = "com.h4ru.sunshine.WIDGET_REFRESH"
+        /** max: how many devices fit; row: the layout of one of several. */
+        class Size(val cls: Class<out PowerWidget>, val layout: Int, val max: Int = 1, val row: Int = 0)
+
         private val sizes = listOf(
-            PowerWidget::class.java to R.layout.widget_power,
-            PowerWidget1x1::class.java to R.layout.widget_power_1x1,
-            PowerWidget2x1::class.java to R.layout.widget_power_2x1,
-            PowerWidget2x2::class.java to R.layout.widget_power_2x2,
-            PowerWidget4x2::class.java to R.layout.widget_power_4x2,
+            Size(PowerWidget::class.java, R.layout.widget_power),
+            Size(PowerWidget1x1::class.java, R.layout.widget_power_1x1),
+            Size(PowerWidget2x1::class.java, R.layout.widget_power_2x1),
+            Size(PowerWidget2x2::class.java, R.layout.widget_power_2x2, 2, R.layout.widget_power_row_small),
+            Size(PowerWidget4x2::class.java, R.layout.widget_power_4x2, 3, R.layout.widget_power_row),
         )
         private val timeFmt = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
+
+        fun maxDevices(ctx: Context, widget: Int): Int {
+            val cls = AppWidgetManager.getInstance(ctx).getAppWidgetInfo(widget)?.provider?.className
+            return sizes.firstOrNull { it.cls.name == cls }?.max ?: 1
+        }
 
         fun updateAll(ctx: Context) {
             val mgr = AppWidgetManager.getInstance(ctx)
             var any = false
-            for ((cls, layout) in sizes) {
-                val ids = mgr.getAppWidgetIds(ComponentName(ctx, cls))
+            for (s in sizes) {
+                val ids = mgr.getAppWidgetIds(ComponentName(ctx, s.cls))
                 if (ids.isEmpty()) continue
-                mgr.updateAppWidget(ids, views(ctx, layout))
+                for (id in ids) mgr.updateAppWidget(id, views(ctx, s, WidgetDevice.of(ctx, id)))
                 any = true
             }
             if (any) followUp(ctx)
         }
 
-        /** While the PC is turning on or off, check again soon; the regular update is only every 30 minutes. */
+        /** While a device is turning on or off, check again soon; the regular update is only every 30 minutes. */
         private fun followUp(ctx: Context) {
             val pi = PendingIntent.getBroadcast(
                 ctx, 14, Intent(ctx, PowerWidget::class.java).setAction(ACTION_WIDGET_REFRESH),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             val am = ctx.getSystemService(AlarmManager::class.java)
-            when (Repo.cached().state) {
-                PcState.WAKING, PcState.STOPPING ->
-                    am.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 20_000, pi)
-                else -> am.cancel(pi)
-            }
+            if (Repo.cachedAll().any { it.state == PcState.WAKING || it.state == PcState.STOPPING }) {
+                am.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 20_000, pi)
+            } else am.cancel(pi)
         }
 
         /** Colour from resources; on Android 12+ the launcher resolves it, so it follows dark mode by itself. */
@@ -78,12 +87,20 @@ open class PowerWidget : AppWidgetProvider() {
             if (Build.VERSION.SDK_INT >= 31) setColor(id, method, res) else setInt(id, method, ctx.getColor(res))
         }
 
-        private fun views(ctx: Context, layout: Int): RemoteViews {
-            val c = Repo.cached()
+        /** devices: the ids chosen in the widget's settings; empty means the default device. */
+        private fun views(ctx: Context, size: Size, devices: List<String>): RemoteViews {
+            if (devices.size <= 1) return deviceViews(ctx, size.layout, Repo.cached(devices.firstOrNull()))
+            val list = RemoteViews(ctx.packageName, R.layout.widget_power_list)
+            list.removeAllViews(R.id.widget_list)
+            for (id in devices.take(size.max)) list.addView(R.id.widget_list, deviceViews(ctx, size.row, Repo.cached(id)))
+            return list
+        }
+
+        private fun deviceViews(ctx: Context, layout: Int, c: CachedStatus): RemoteViews {
             val configured = Repo.config.value != null
             val v = RemoteViews(ctx.packageName, layout)
             val small = layout == R.layout.widget_power_1x1
-            val wide = layout == R.layout.widget_power || layout == R.layout.widget_power_4x2
+            val wide = layout == R.layout.widget_power || layout == R.layout.widget_power_4x2 || layout == R.layout.widget_power_row
             val off = c.scheduleAt?.let { timeFmt.format(it) }
 
             val verb = if (c.scheduleAction == "restart") "재시작" else "종료"
@@ -106,12 +123,12 @@ open class PowerWidget : AppWidgetProvider() {
             val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             fun activity(action: String?, code: Int) = PendingIntent.getActivity(
                 ctx, code,
-                (if (action != null) commandIntent(ctx, action) else Intent(ctx, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).apply {
+                (if (action != null) commandIntent(ctx, action, c.id) else Intent(ctx, MainActivity::class.java).setAction(Intent.ACTION_MAIN).setData(deviceUri(c.id))).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }, flags,
             )
             fun broadcast(action: String, code: Int) = PendingIntent.getBroadcast(
-                ctx, code, Intent(ctx, PowerWidget::class.java).setAction(action), flags,
+                ctx, code, Intent(ctx, PowerWidget::class.java).setAction(action).setData(deviceUri(c.id)), flags,
             )
 
             val open = if (configured && c.state == null) broadcast(ACTION_WIDGET_REFRESH, 10) else activity(null, 11)
@@ -136,7 +153,7 @@ open class PowerWidget : AppWidgetProvider() {
             v.setImageViewResource(R.id.widget_dot, dot)
             v.setOnClickPendingIntent(R.id.widget_root, open)
 
-            val icon = layout == R.layout.widget_power_2x1
+            val icon = layout == R.layout.widget_power_2x1 || layout == R.layout.widget_power_row_small
             val button = if (icon) R.id.widget_icon else R.id.widget_button
             v.setViewVisibility(button, if (press != null) View.VISIBLE else View.GONE)
             if (press != null) {

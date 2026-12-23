@@ -5,6 +5,8 @@ import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.Instant
 
 /** Shared state for the activity, the quick settings tile and the widget. */
@@ -24,8 +26,11 @@ private suspend fun <T> attempt(block: suspend () -> T): Result<T> = try {
     Result.failure(e)
 }
 
-/** What the tile and widget show when they can't ask the server right now. */
-data class CachedStatus(val state: PcState?, val name: String, val scheduleAt: Instant?, val scheduleAction: String?, val error: String?)
+/** What the tile and widgets show when they can't ask the server right now. */
+data class CachedStatus(
+    val id: String, val name: String, val type: String,
+    val state: PcState?, val scheduleAt: Instant?, val scheduleAction: String?,
+)
 
 object Repo {
     private lateinit var app: Context
@@ -49,55 +54,80 @@ object Repo {
         }
         _config.value = c
         api = c?.let { SunshineApi(app, it) }
-        if (c == null) saveCache(null, null, null)
+        if (c == null) prefs.edit().clear().apply()
         notifySurfaces()
     }
 
-    fun api(): SunshineApi? = api
-
-    // ---- cache for tile / widget ----
+    // ---- cache for tile / widgets ----
 
     private val prefs get() = app.getSharedPreferences("status", Context.MODE_PRIVATE)
 
-    fun cached(): CachedStatus {
-        val p = prefs
-        val state = p.getString("state", null)?.let { runCatching { PcState.valueOf(it) }.getOrNull() }
-        val at = p.getLong("schedule_at", 0L).takeIf { it > 0 }?.let { Instant.ofEpochSecond(it) }
-            ?.takeIf { it.isAfter(Instant.now()) }
-        return CachedStatus(state, _config.value?.pcName ?: p.getString("name", null) ?: "내 PC", at, p.getString("schedule_action", null), p.getString("error", null))
+    /** The devices as last seen. Never empty: before the first answer it is the PC of the setup file. */
+    fun cachedAll(): List<CachedStatus> {
+        val list = try {
+            val a = JSONArray(prefs.getString("devices", "[]"))
+            List(a.length()) { i ->
+                val o = a.getJSONObject(i)
+                CachedStatus(
+                    id = o.getString("id"), name = o.getString("name"), type = o.getString("type"),
+                    state = o.optString("state").ifEmpty { null }?.let { PcState.valueOf(it) },
+                    scheduleAt = o.optLong("schedule_at").takeIf { it > 0 }?.let { Instant.ofEpochSecond(it) }?.takeIf { it.isAfter(Instant.now()) },
+                    scheduleAction = o.optString("schedule_action"),
+                )
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        return list.ifEmpty { listOf(CachedStatus("", _config.value?.pcName ?: "내 PC", "pc", null, null, null)) }
     }
 
-    private fun saveCache(state: PcState?, schedule: Schedule?, error: String?) {
-        prefs.edit()
-            .putString("state", state?.name)
-            .putLong("schedule_at", schedule?.at?.epochSecond ?: 0L)
-            .putString("schedule_action", schedule?.action)
-            .putString("error", error)
-            .putString("name", _config.value?.pcName)
-            .apply()
+    /** One device; null means the default one. A device that is gone never turns into another one. */
+    fun cached(id: String? = null): CachedStatus = cachedAll().let { all ->
+        if (id == null) all.first { it.id == defaultId() }
+        else all.firstOrNull { it.id == id } ?: CachedStatus(id, "없는 기기", "pc", null, null, null)
     }
 
-    /** Asks the server; updates the cache, widget and tile. */
-    suspend fun refresh(): Result<PcStatus> {
+    /** The device for the tile, the icon menu and widgets that were not given one. */
+    fun defaultId(): String {
+        val ids = cachedAll().map { it.id }
+        return prefs.getString("default_device", null)?.takeIf { it in ids } ?: ids.first()
+    }
+
+    fun setDefault(id: String) {
+        prefs.edit().putString("default_device", id).apply()
+        notifySurfaces()
+    }
+
+    private fun saveCache(devices: List<CachedStatus>) {
+        val a = JSONArray()
+        for (d in devices) a.put(
+            JSONObject().put("id", d.id).put("name", d.name).put("type", d.type).put("state", d.state?.name ?: "")
+                .put("schedule_at", d.scheduleAt?.epochSecond ?: 0L).put("schedule_action", d.scheduleAction ?: "")
+        )
+        prefs.edit().putString("devices", a.toString()).apply()
+    }
+
+    /** Asks the server; updates the cache, widgets and tile. */
+    suspend fun refresh(): Result<List<Device>> {
         val a = api ?: return Result.failure(ApiException("먼저 설정 파일을 가져와 주세요."))
-        val r = attempt { a.status() }
-        r.onSuccess { saveCache(it.state, it.schedule, null) }
-            .onFailure { saveCache(null, null, it.message) }
+        val r = attempt { a.devices() }
+        r.onSuccess { l -> saveCache(l.map { CachedStatus(it.id, it.name, it.type, it.status?.state, it.status?.schedule?.at, it.status?.schedule?.action) }) }
+            .onFailure { saveCache(cachedAll().map { it.copy(state = null, scheduleAt = null, scheduleAction = null) }) }
         notifySurfaces()
         return r
     }
 
-    /** Runs one command and refreshes. Returns an error message or null. */
-    suspend fun run(cmd: Command): String? {
+    /** Runs one command on a device and refreshes. Returns an error message or null. */
+    suspend fun run(id: String, cmd: Command): String? {
         val a = api ?: return "먼저 설정 파일을 가져와 주세요."
         val r = attempt {
             when (cmd) {
-                Command.Wake -> a.wake()
-                Command.Shutdown -> a.power("shutdown")
-                Command.Restart -> a.power("restart")
-                Command.Sleep -> a.power("sleep")
-                is Command.Schedule -> a.schedule(cmd.minutes, cmd.action)
-                Command.CancelSchedule -> a.cancelSchedule()
+                Command.Wake -> a.wake(id)
+                Command.Shutdown -> a.power(id, "shutdown")
+                Command.Restart -> a.power(id, "restart")
+                Command.Sleep -> a.power(id, "sleep")
+                is Command.Schedule -> a.schedule(id, cmd.minutes, cmd.action)
+                Command.CancelSchedule -> a.cancelSchedule(id)
             }
         }
         refresh()

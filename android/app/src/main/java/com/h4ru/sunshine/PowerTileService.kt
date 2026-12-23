@@ -44,14 +44,14 @@ class PowerTileService : TileService() {
             PcState.WAKING, PcState.STOPPING -> openApp(null)
             else -> {
                 qsTile?.apply { state = Tile.STATE_ACTIVE; setSub("켜는 중…"); updateTile() }
-                RelayJob.wake(this)
+                RelayJob.wake(this, Repo.defaultId())
             }
         }
     }
 
     @SuppressLint("StartActivityAndCollapseDeprecated")
     private fun openApp(action: String?) {
-        val i = (if (action != null) commandIntent(this, action) else Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).apply {
+        val i = (if (action != null) commandIntent(this, action, Repo.defaultId()) else Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         if (Build.VERSION.SDK_INT >= 34) {

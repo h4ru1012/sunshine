@@ -64,7 +64,7 @@ var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 func checkDevices(in []deviceConfig, broadcasts []string) ([]deviceConfig, error) {
 	seen := map[string]bool{}
 	out := make([]deviceConfig, 0, len(in))
-	for _, c := range in {
+	for i, c := range in {
 		bad := func(format string, a ...any) error {
 			return fmt.Errorf("device %q: "+format, append([]any{c.ID}, a...)...)
 		}
@@ -75,7 +75,7 @@ func checkDevices(in []deviceConfig, broadcasts []string) ([]deviceConfig, error
 			return nil, bad("id used twice")
 		}
 		seen[c.ID] = true
-		if c.Name == "" {
+		if c.Name == "" && i > 0 {
 			c.Name = c.ID
 		}
 		if c.Type == "" {

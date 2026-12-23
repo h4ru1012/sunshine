@@ -287,11 +287,11 @@ func TestDevicesAreSeparate(t *testing.T) {
 func TestCheckDevices(t *testing.T) {
 	ok := testDevice("nas", "", "http://192.0.2.20:8766/")
 	ok.MAC, ok.Broadcasts, ok.Name = "02-00-5E-10-00-01, 02:00:5E:10:00:02", nil, ""
-	got, err := checkDevices([]deviceConfig{ok}, []string{"192.0.2.255"})
+	got, err := checkDevices([]deviceConfig{testDevice("pc", "pc", "http://192.0.2.10:8766"), ok}, []string{"192.0.2.255"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := got[0]
+	d := got[1]
 	if d.Type != "pc" || d.Name != "nas" || len(d.macs()) != 2 || d.Broadcasts[0] != "192.0.2.255" || d.AgentURL != "http://192.0.2.20:8766" {
 		t.Fatalf("defaults: %+v", d)
 	}
